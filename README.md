@@ -110,6 +110,22 @@ herdr-app commands
 The first two inspect the open window. The command list also works without one.
 See the [command reference](docs/commands.md) for arguments.
 
+## Nix package
+
+With Nix 2.27 or newer and flakes enabled, build `.#herdr-desktop` in a
+checkout with `vendor/ghostty` initialized, or build from GitHub:
+
+```sh
+nix build 'git+https://github.com/FireSquid6/herdr-app?submodules=1#herdr-desktop'
+```
+
+`herdr-desktop` installs the `herdr-app` executable and uses the locked
+FireSquid6/herdr-core package as a fallback after the usual search locations.
+This retains nixpkgs' desktop integration and sandbox build checks. To update
+the fallback core, change the GitHub revision in `flake.nix`, refresh
+`flake.lock`, and build again. When updating nixpkgs or Ghostty, review the
+inherited patches and Zig dependency hash.
+
 ## Build from source
 
 For bugs, mod API requests and code contributions, see [Contributing](CONTRIBUTING.md).
