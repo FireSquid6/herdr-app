@@ -1,0 +1,52 @@
+{
+  "nodes": {
+    "herdr-core": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796843297,
+        "narHash": "sha256-33ym5XlYhEQKSFtY6wpp1a19Olja4DnFawUzp7SGYz8=",
+        "ref": "refs/heads/master",
+        "rev": "2be5f408a5439d95f92d457a2fc6d58cf1b640a1",
+        "shallow": true,
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/FireSquid6/herdr-core"
+      },
+      "original": {
+        "rev": "2be5f408a5439d95f92d457a2fc6d58cf1b640a1",
+        "shallow": true,
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/FireSquid6/herdr-core"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1796087880,
+        "narHash": "sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "herdr-core": "herdr-core",
+        "nixpkgs": "nixpkgs"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}
