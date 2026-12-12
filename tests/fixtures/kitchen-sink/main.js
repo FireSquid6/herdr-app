@@ -248,6 +248,7 @@ export default class KitchenSink extends View {
     this.input.set_value("hello");
     this.input.set_selected_range({ start: 5, end: 5 });
     this.input.selected_range();
+    this.input.set_context_menu_enabled(false);
     this.input.replace("!");
     this.input.replace_with_token({ id: "tok1", text: "@tok", label: "Token" });
     this.input.replace_range_with_token({ start: 0, end: 1 }, { id: "tok2", text: "@h" });
@@ -288,6 +289,7 @@ export default class KitchenSink extends View {
     this.textarea.set_soft_wrap(true);
     this.textarea.set_selected_range({ start: 0, end: 0 });
     this.textarea.selected_range();
+    this.textarea.set_context_menu_enabled(false);
     this.textarea.replace("a");
     this.textarea.replace_with_token({ id: "tt1", text: "@note" });
     this.textarea.replace_range_with_token({ start: 0, end: 1 }, { id: "tt2", text: "@a" });

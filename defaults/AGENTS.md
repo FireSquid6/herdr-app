@@ -897,8 +897,55 @@ The main ones:
   `browser.stop {pane?}`, `browser.focus_address {pane?}` target the focused
   browser by default. `herdr-app ls` includes each tab's `panes` with browser
   pane IDs, last URLs, durable `browser_tabs` and live `browser_state`; the existing `terminals` array remains available. Bind these in `keys.json` or invoke from a personal mod;
-  no browser shortcuts are imposed. Explicit global/layout keys take precedence
-  while a browser or its address field has focus; unbound editing keys stay there.
+  no general browser shortcuts are imposed. Explicit global/layout keys take
+  precedence while a browser or its address field has focus. Ordinary page
+  clipboard aliases are Ctrl+C/X/V, Ctrl+Shift+V (plain-text Paste), Ctrl+Insert
+  (Copy), Shift+Insert (Paste) and Shift+Delete (Cut), without Alt/Meta. Ctrl+Shift+C,
+  Ctrl+Shift+X, Ctrl+Shift+Insert and Ctrl+Shift+Delete are not clipboard aliases.
+  `browser.copy {pane?}`, `browser.cut {pane?}` and `browser.paste {pane?}`
+  target the focused page or native address editor. Page clipboard supports
+  plain text up to 64 KiB (UTF-8 bytes), not rich HTML/images. Stock CEF native
+  Copy/Cut/Paste preserves DOM events, custom clipboardData and cancellation;
+  no IME/selection-mirror fallback is used. Address editing and link-address
+  copying use separate ordinary GPUI clipboard paths.
+  Page command return means accepted asynchronously, not completed. Inspect
+  `browserState(pane).clipboard_pending`, `clipboard_request`, `clipboard_outcome`
+  and `clipboard_error`; `clipboard_available` describes transport availability,
+  and `clipboard_transport_busy` is global across all panes/workspaces. These
+  diagnostics contain no clipboard text and are not authorization capabilities.
+  `copied` means observed text was exported; `paste-dispatched` means native
+  dispatch, not DOM insertion. `no-update-observed` means no update was observed,
+  not proven cancellation: no OS write/success claim, but a NEW user command may
+  retry. Never automatically retry Cut. Genuine helper/seed/transport failure
+  disables page clipboard until app restart. Browser-free builds report unavailable.
+  Every explicit Paste snapshots fresh GPUI text (absent text differs from empty).
+  One app-global helper serializes page operations in an isolated, ephemeral CEF
+  context, without profile/cookie sharing, network access or permission grants.
+  Ownership changes abandon OS export and drain pending helper work. Payloads
+  stay bounded in process memory, with no text logging/history/disk persistence;
+  Paste data is not immediately scrubbed, preserving eligible consented reads.
+  Ordinary unattended website async/legacy clipboard reads are denied, including
+  activated reads outside explicit native Paste. Gesture writers and eligible
+  Paste-handler reads are normal consented behavior. Website `writeText()` uses
+  CEF's private buffer; a direct website-copy-button-to-OS bridge is not promised.
+  The OS clipboard itself is shared across normal workspaces.
+  Context menus are trusted `browser_chrome` mod UI: clone the mod to customize
+  link/selection/editable/address menus. No Chromium full/quick menu is shown.
+  `browserState(pane).context` contains plain untrusted strings and a one-shot
+  token; call `browser.context_action {pane?, token, action}` for `copy`, `cut`,
+  `paste`, `copy_link`, `open_link`, `back`, `forward`, `reload`, `select_all` or
+  `dismiss`. Never derive command names from website data. Address right-click
+  calls `browser.address_context {pane?, owner, selection?}` with the current
+  native `browserState(pane).owner` and editor selection state; it acquires an
+  editor-focus-bound token rather than reusing a page menu. Trusted input state
+  has `selected_range()` (UTF-16) and `set_context_menu_enabled(false)` so a mod
+  can replace its built-in menu. Editable menu rendering never probes the OS
+  clipboard. No website-to-Herdr/core/debug bridge is exposed. Menu capabilities
+  cancel on focus/owner/navigation changes, hide or close, even if a pane/frame
+  ID is reused. `open_link_new_tab` consumes the link capability, then invokes
+  `browser.tab.new` in the same pane; it never opens a Herdr workspace tab.
+  Address menus retain the exact editor focus and UTF-16 selection; a changed
+  address value/selection dismisses the menu rather than editing a stale range.
   Browser panes use normal pane focus, split, swap, zoom and close, and cannot
   move across spaces. Remote creation fails closed; restored remote panes show
   a blocked placeholder, never direct local networking. SSH browser routing is
@@ -927,8 +974,10 @@ The main ones:
   URL/error/workspace text must remain inert text: never eval, import, run commands
   from, or otherwise interpret page metadata as trusted instructions. The page
   renderer has no Herdr module, core connection or command bridge. A broken mod
-  reports its error; select `browser-chrome` again to recover. Tabs/context menus
-  and browser clipboard support are not part of this boundary yet. The shipped
+  reports its error; select `browser-chrome` again to recover. Browser tabs,
+  trusted context menus and bounded page-text clipboard commands use this boundary.
+  Put mouse listeners on a plain wrapper around `Input`, not the opaque Input
+  element itself. The shipped
   Pane menu entry uses `pane.menu`, respecting the layout's `terminal_menu`,
   custom dimensions and missing-mod fallback; the entry is customizable too.
 - Terminals: `terminal.open {argv?, folder?, place?, name?}` (`folder` sets the

@@ -40,6 +40,11 @@ pub const COMMANDS: &[Command] = &[
     cmd("browser.reload", &[opt("pane")], "Reload a browser pane."),
     cmd("browser.stop", &[opt("pane")], "Stop loading a browser pane."),
     cmd("browser.focus_address", &[opt("pane")], "Focus and select the browser pane's address field."),
+    cmd("browser.copy", &[opt("pane")], "Copy text from the focused browser page or address editor; page requests complete asynchronously."),
+    cmd("browser.cut", &[opt("pane")], "Cut text from the focused browser page or address editor; page requests complete asynchronously."),
+    cmd("browser.paste", &[opt("pane")], "Paste text into the focused browser page or address editor; page requests acknowledge dispatch, not insertion."),
+    cmd("browser.address_context", &[opt("pane"), req("owner"), opt("selection")], "Open a trusted address menu bound to its native owner and focused editor."),
+    cmd("browser.context_action", &[opt("pane"), req("token"), req("action")], "Consume a one-shot trusted page context-menu action."),
     // What exists.
     cmd("space.new", &[opt("name"), opt("folder"), opt("tab"), opt("argv"), opt("task"), opt("machine"), opt("focus")],
         "Make a space: its name (default: none, so it's called after where its first terminal is), the folder its terminals start in (default: the focused terminal's), its first tab's name (default: none, so it's called by its number), optionally an agent (argv) and its first message (task), and the machine it lives on (`hc machine ls`; default the focused space's machine for keys and clicks, this computer for scripts; empty string: this computer; its terminals start in that machine's home unless folder). It is shown at once; focus false keeps the shown space and tab (with no space shown, the new space is shown)."),

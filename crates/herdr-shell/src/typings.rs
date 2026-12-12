@@ -3186,6 +3186,8 @@ const BASE: &str = r#"  /** A row. */
     set_selected_range(range: InputRange): void;
     /** The selection (UTF-16 offsets); start equals end at a plain cursor. */
     selected_range(): InputRange;
+    /** Disable the built-in right-click menu when trusted mod UI supplies one. */
+    set_context_menu_enabled(enabled: boolean): void;
     replace(text: string): void;
     value(): string;
     /** Plain text, or a content snapshot to restore its tokens as well. */
@@ -3263,6 +3265,8 @@ const BASE: &str = r#"  /** A row. */
     set_selected_range(range: InputRange): void;
     /** The selection (UTF-16 offsets); start equals end at a plain cursor. */
     selected_range(): InputRange;
+    /** Disable the built-in right-click menu when trusted mod UI supplies one. */
+    set_context_menu_enabled(enabled: boolean): void;
     replace(text: string): void;
     value(): string;
     /** Plain text, or a content snapshot to restore its tokens as well. */

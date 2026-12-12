@@ -232,6 +232,7 @@ pub(crate) const METHODS: &[(&str, &str, bool)] = &[
     ),
     ("set_selected_range", "(range: InputRange): void", false),
     ("selected_range", "(): InputRange", true),
+    ("set_context_menu_enabled", "(enabled: boolean): void", false),
     ("replace", "(text: string): void", false),
 ];
 
@@ -269,6 +270,10 @@ macro_rules! state_binding {
                     entity.update(cx, |state, cx| {
                         state.replace_range_with_token(range, token, window, cx)
                     })?;
+                    Ok(Data::Null)
+                }
+                ("set_context_menu_enabled", [Data::Boolean(enabled)]) => {
+                    entity.update(cx, |state, _| state.set_context_menu_enabled(*enabled));
                     Ok(Data::Null)
                 }
                 ("set_selected_range", [value]) => {
