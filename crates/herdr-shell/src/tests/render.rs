@@ -797,7 +797,9 @@ fn descriptor_drives_runtime_and_typescript(cx: &mut TestAppContext) {
         declarations
             .contains("import { ClickEvent, Context, Element, NativeElement } from \"gpui-kit\";")
     );
-    assert!(declarations.contains("export const TestBox: { new(id: string): TestBoxElement }"));
+    assert!(declarations.contains(
+        "export const TestBox: { (id: string): TestBoxElement; new(id: string): TestBoxElement }"
+    ));
     assert!(declarations.contains("tone(value: string): TestBoxElement;"));
     assert!(declarations.contains("A test component."));
     assert!(declarations.contains("Sets the visual tone."));
