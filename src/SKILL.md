@@ -170,7 +170,10 @@ layout-selected pane menu (also on blocked/unavailable pages), preserving its
 custom dimensions and missing-mod fallback.
 Tab IDs/order/selection and last committed URLs are layout-persisted, not history/forms; cookies/site data
 may persist in the app home's per-space `browser-profiles/`. Hidden panes stay
-live; removing or retargeting a pane discards its session. Cross-space moves are
+live; removing or retargeting a pane discards its session. Profiles are keyed by
+full space ID. Changed machine or unknown profile ownership requires in-pane
+approval before reuse (including localhost cookies); Cancel leaves data intact
+and pages blocked. Commands cannot approve reuse. Cross-space moves are
 blocked. Remote spaces are blocked, never silently routed through local networking;
 SSH browser routing is not implemented. Disabled/other-OS builds preserve panes
 with an explanatory placeholder. Restored tab inspection/selection/reordering/closing

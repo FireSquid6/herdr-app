@@ -119,6 +119,7 @@ wrap_load_handler! {
             if let Ok(mut latest) = self.shared.navigated.lock() { latest.take(); }
         }
         fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, http_status: i32) {
+            if self.shared.closing.load(Ordering::Acquire) { return; }
             if let Some(frame) = frame {
                 if frame.is_main() != 1 { return; }
                 let url = CefString::from(&frame.url()).to_string();
@@ -253,9 +254,10 @@ wrap_download_handler! {
     }
 }
 wrap_resource_request_handler! {
-    pub struct Resources {}
+    pub struct Resources { shared: Arc<Callbacks> }
     impl ResourceRequestHandler {
         fn on_before_resource_load(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>, _callback: Option<&mut Callback>) -> ReturnValue {
+            if self.shared.closing.load(Ordering::Acquire) { return ReturnValue::CANCEL; }
             if request.is_some_and(|r| super::policy::allowed_resource(&CefString::from(&r.url()).to_string())) { ReturnValue::CONTINUE } else { ReturnValue::CANCEL }
         }
         fn on_protocol_execution(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _request: Option<&mut Request>, allow: Option<&mut i32>) { if let Some(allow) = allow { *allow = 0; } }
@@ -266,12 +268,12 @@ wrap_request_handler! {
     impl RequestHandler {
         fn on_before_browse(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>, _gesture: i32, _redirect: i32) -> i32 {
             let url = request.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
-            let allowed = super::policy::allowed_navigation(&url);
+            let allowed = !self.shared.closing.load(Ordering::Acquire) && super::policy::allowed_navigation(&url);
             if allowed { self.shared.invalidate_editing(); }
             tracing::info!(allowed, origin = %super::policy::diagnostic_origin(&url), "CEF before-browse policy");
             i32::from(!allowed)
         }
-        fn resource_request_handler(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _request: Option<&mut Request>, _navigation: i32, _download: i32, _initiator: Option<&CefString>, _disable: Option<&mut i32>) -> Option<ResourceRequestHandler> { Some(Resources::new()) }
+        fn resource_request_handler(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _request: Option<&mut Request>, _navigation: i32, _download: i32, _initiator: Option<&CefString>, _disable: Option<&mut i32>) -> Option<ResourceRequestHandler> { Some(Resources::new(self.shared.clone())) }
     }
 }
 // Both full context menus and Chromium's small selection/quick menu are
@@ -328,6 +330,13 @@ wrap_client! {
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(self.menus.clone()) }
     }
 }
+wrap_completion_callback! {
+    pub struct Disconnected { done: Arc<AtomicBool> }
+    impl CompletionCallback {
+        fn on_complete(&self) { self.done.store(true, Ordering::Release); }
+    }
+}
+
 // CEF 156 include/cef_request_context_handler.h: this UI-thread callback,
 // not the process-wide OnContextInitialized callback, establishes readiness of
 // a newly created non-global context. The context owns its handler lifetime.

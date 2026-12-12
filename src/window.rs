@@ -6,6 +6,8 @@
 
 use crate::hc::Core;
 mod browser_panes;
+#[cfg(all(feature = "browser", target_os = "linux"))]
+mod browser_profiles;
 mod corners;
 mod floats;
 mod movable;
@@ -531,6 +533,8 @@ pub struct AppWindow {
     #[cfg(all(feature = "browser", target_os = "linux"))]
     browsers: HashMap<String, browser_panes::BrowserSlot>,
     #[cfg(all(feature = "browser", target_os = "linux"))]
+    browser_profiles: HashMap<String, Rc<browser_profiles::Access>>,
+    #[cfg(all(feature = "browser", target_os = "linux"))]
     browser_keys: browser_panes::BrowserKeys,
     #[cfg(all(feature = "browser", target_os = "linux"))]
     _browser_keys: Option<Subscription>,
@@ -679,6 +683,8 @@ impl AppWindow {
             terms: HashMap::new(),
             #[cfg(all(feature = "browser", target_os = "linux"))]
             browsers: HashMap::new(),
+            #[cfg(all(feature = "browser", target_os = "linux"))]
+            browser_profiles: HashMap::new(),
             #[cfg(all(feature = "browser", target_os = "linux"))]
             browser_keys: Default::default(),
             #[cfg(all(feature = "browser", target_os = "linux"))]
@@ -980,7 +986,7 @@ impl AppWindow {
                 };
                 if this.update_in(cx, |this, window, cx| {
                     if let Some(id) = &notice { this.close_overlay(id, window, cx); }
-                    this.reconnected(fresh, cx);
+                    this.reconnected(fresh, window, cx);
                 }).is_err() {
                     break;
                 }
@@ -1064,7 +1070,9 @@ impl AppWindow {
         });
     }
 
-    fn reconnected(&mut self, core: Arc<Core>, cx: &mut Context<Self>) {
+    fn reconnected(&mut self, core: Arc<Core>, _window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(all(feature = "browser", target_os = "linux"))]
+        self.browser_core_changing(&core, _window, cx);
         tracing::info!("reconnected to the core");
         self.core_generation += 1;
         self.documents_watching = false;

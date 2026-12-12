@@ -10,6 +10,7 @@ mod policy;
 mod surface;
 use cef::{ImplBrowser, ImplBrowserHost, ImplRequestContext};
 pub use pane::{BrowserEvent, BrowserOptions, BrowserPane};
+pub use policy::profile_path;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -22,14 +23,53 @@ use std::{
 };
 
 struct Page {
+    workspace: String,
     browser: cef::Browser,
     shared: Arc<bridge::Callbacks>,
 }
 struct WorkspaceContext {
+    workspace: String,
+    disconnect: Disconnect,
     context: cef::RequestContext,
     ready: Arc<AtomicBool>,
     created: Instant,
 }
+
+enum Disconnect {
+    Idle,
+    WaitingForPages,
+    ClosingPool(Arc<AtomicBool>),
+}
+
+impl Disconnect {
+    fn allows_page(&self) -> bool {
+        matches!(self, Self::Idle)
+    }
+
+    fn request(&mut self) {
+        if self.allows_page() {
+            *self = Self::WaitingForPages;
+        }
+    }
+
+    fn pump<'a>(
+        &mut self,
+        workspace: &str,
+        pages: impl IntoIterator<Item = &'a str>,
+    ) -> Option<Arc<AtomicBool>> {
+        match self {
+            Self::WaitingForPages if !pages.into_iter().any(|id| id == workspace) => {
+                let done = Arc::new(AtomicBool::new(false));
+                *self = Self::ClosingPool(done.clone());
+                return Some(done);
+            }
+            Self::ClosingPool(done) if done.load(Ordering::Acquire) => *self = Self::Idle,
+            _ => {}
+        }
+        None
+    }
+}
+
 struct State {
     _app: Option<cef::App>,
     resources: PathBuf,
@@ -229,6 +269,13 @@ fn pump() {
             state
                 .pages
                 .retain(|p| !p.shared.closed.load(Ordering::Acquire));
+            // Even hidden pages can open connections until OnBeforeClose.
+            for owner in state.contexts.values_mut() {
+                let pages = state.pages.iter().map(|page| page.workspace.as_str());
+                if let Some(done) = owner.disconnect.pump(&owner.workspace, pages) {
+                    owner.context.close_all_connections(Some(&mut bridge::Disconnected::new(done)));
+                }
+            }
             state.ready.ready.load(Ordering::Acquire)
         } else { false }
     });
@@ -313,7 +360,9 @@ impl Runtime {
         let started = Instant::now();
         loop {
             pump();
-            if STATE.with_borrow(|s| s.as_ref().is_none_or(|s| s.pages.is_empty()))
+            if STATE.with_borrow(|s| s.as_ref().is_none_or(|s| {
+                s.pages.is_empty() && s.contexts.values().all(|owner| owner.disconnect.allows_page())
+            }))
                 && clipboard_shuttle::outstanding_helper_count() == 0
                 && CLIPBOARD.with_borrow(|state| state.coordinator.as_ref().is_none_or(|actor| actor.closing_count() == 0)) {
                 break;
@@ -343,6 +392,20 @@ impl Drop for Runtime {
     }
 }
 
+/// Closing a browser is asynchronous. A new owner must wait for both
+/// OnBeforeClose (the pump removes those pages) and the connection pool.
+pub fn disconnect(workspace: &str) {
+    STATE.with_borrow_mut(|state| {
+        let Some(state) = state else { return };
+        for owner in state.contexts.values_mut().filter(|owner| owner.workspace == workspace) {
+            // A context that hasn't initialized yet has never hosted a page.
+            if owner.ready.load(Ordering::Acquire) {
+                owner.disconnect.request();
+            }
+        }
+    });
+}
+
 fn create_page(
     options: &BrowserOptions,
     shared: Arc<bridge::Callbacks>,
@@ -369,6 +432,11 @@ fn create_page(
         if !state.ready.ready.load(Ordering::Acquire) || state.pump_count == 0 {
             return Ok(None);
         }
+        if state.contexts.values().any(|owner| {
+            owner.workspace == options.workspace && !owner.disconnect.allows_page()
+        }) {
+            return Ok(None);
+        }
         let path = policy::profile_path(&root, &options.workspace);
         if !state.contexts.contains_key(&path) {
             std::fs::create_dir_all(&path)?;
@@ -386,7 +454,13 @@ fn create_page(
             let mut handler = bridge::WorkspaceContext::new(ready.clone());
             let context = cef::request_context_create_context(Some(&settings), Some(&mut handler))
                 .ok_or_else(|| anyhow::anyhow!("cannot create isolated workspace context"))?;
-            state.contexts.insert(path.clone(), WorkspaceContext { context, ready, created: Instant::now() });
+            state.contexts.insert(path.clone(), WorkspaceContext {
+                workspace: options.workspace.clone(),
+                disconnect: Disconnect::Idle,
+                context,
+                ready,
+                created: Instant::now(),
+            });
             // Initialization posts work to CEF. Do not attempt CreateBrowserSync
             // in the same tick, even if a callback happened synchronously.
             return Ok(None);
@@ -405,9 +479,49 @@ fn create_page(
             .ok_or_else(|| anyhow::anyhow!("CEF page creation failed"))?;
         tracing::info!(pane = %options.pane, "windowless CEF page created");
         state.pages.push(Page {
+            workspace: options.workspace.clone(),
             browser: browser.clone(),
             shared,
         });
         Ok(Some(browser))
     })
+}
+
+#[cfg(test)]
+mod disconnect_tests {
+    use super::*;
+
+    #[test]
+    fn empty_workspace_drains_once_per_owner() {
+        let mut drain = Disconnect::Idle;
+        assert!(drain.pump("a", []).is_none());
+        for _ in 0..2 {
+            drain.request();
+            let done = drain.pump("a", []).expect("pages already removed");
+            assert!(!done.load(Ordering::Acquire));
+            assert!(!drain.allows_page());
+            done.store(true, Ordering::Release);
+            assert!(drain.pump("a", []).is_none());
+            assert!(drain.allows_page());
+        }
+    }
+
+    #[test]
+    fn pump_waits_for_pages_then_pool_callback() {
+        let mut drain = Disconnect::Idle;
+        assert!(drain.allows_page());
+        drain.request();
+        assert!(!drain.allows_page());
+        // The visible page closes first; the hidden page still owns the pool.
+        assert!(drain.pump("a", ["a", "b", "a"]).is_none());
+        assert!(drain.pump("a", ["b", "a"]).is_none());
+        assert!(!drain.allows_page());
+        let done = drain.pump("a", ["b"]).expect("close pool without a new owner");
+        drain.request();
+        assert!(drain.pump("a", []).is_none());
+        assert!(!drain.allows_page());
+        done.store(true, Ordering::Release);
+        assert!(drain.pump("a", []).is_none());
+        assert!(drain.allows_page());
+    }
 }

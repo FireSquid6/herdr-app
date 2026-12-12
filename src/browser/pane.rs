@@ -205,7 +205,8 @@ impl BrowserPane {
                 surface: Rc::new(RefCell::new(Surface::default())),
                 shared: Arc::new(Callbacks::default()), browser: None,
                 status: Default::default(), geometry: Default::default(),
-                url: tabs.url().unwrap_or(url).into(), error: None,
+                url: tabs.url().unwrap_or(url).into(),
+                error: if self.options.remote { self.error.clone() } else { None },
             });
             let old = InactivePage {
                 uploads: std::mem::replace(&mut self.uploads, next.uploads),
@@ -302,11 +303,17 @@ impl BrowserPane {
     pub fn current_url(&self) -> String {
         self.url.clone()
     }
+    pub fn owns_navigation(&self, tab: &str, url: &str) -> bool {
+        !self.closed && !self.options.remote
+            && self.tabs.items.iter().any(|item| item.id == tab && item.url == url)
+    }
     pub fn navigate(&mut self, url: String, _window: &mut Window, cx: &mut Context<Self>) {
         if self.closed || self.options.remote {
             return;
         }
         self.invalidate_editing();
+        // A completed load may still be waiting for the next UI tick.
+        if let Ok(mut pending) = self.shared.navigated.lock() { pending.take(); }
         self.url = crate::settings::browser_target(&url);
         if let Some(tab) = self.tabs.items.iter_mut().find(|t|t.id == self.tabs.selected) { tab.url = self.url.clone(); }
         self.refresh_chrome(cx);
@@ -1081,7 +1088,13 @@ mod menu_owner_tests {
                     let before = view.shared.editing_generation.load(Ordering::Acquire);
                     match action {
                         0 => view.set_visible(false, window, cx),
-                        1 => view.navigate("https://changed.test".into(), window, cx),
+                        1 => {
+                            *view.shared.navigated.lock().unwrap() = Some("https://b.test".into());
+                            view.navigate("https://changed.test".into(), window, cx);
+                            assert!(view.shared.navigated.lock().unwrap().is_none());
+                            assert!(!view.owns_navigation("b", "https://b.test"));
+                            assert!(view.owns_navigation("b", &view.current_url()));
+                        }
                         2 => view.set_chrome(None, 42, cx),
                         3 => view.focus_address(window, cx),
                         4 => {

@@ -480,3 +480,273 @@ fn browser_context_default_off(cx: &mut TestAppContext) {
         assert!(state["context"].is_null());
     });
 }
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+fn browser_test_core(id: &str) -> std::sync::Arc<super::Core> {
+    let mut core = crate::hc::offline();
+    std::sync::Arc::get_mut(&mut core).unwrap().hello = json!({"core":{"id":id}});
+    core
+}
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[test]
+fn browser_machine_guard() {
+    in_own_process("browser_profile_transition");
+}
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[gpui::test]
+fn browser_profile_transition(cx: &mut TestAppContext) {
+    if !running_alone("browser_profile_transition") { return; }
+    let (view, cx) = review_browser_window(cx);
+    view.update_in(cx, |this, window, cx| {
+        this.core = browser_test_core("local");
+        this.documents.entry(String::new()).or_default().available = true;
+        this.model.space_mut("s").unwrap().machine = None;
+        this.prepare_browsers(window, cx);
+        let old = this.browsers["page"].view.clone();
+        this.model.add_tab("s", super::Tab::with_pane("second", "Browser", super::Node::block("second-page", super::Content::Browser { url: "https://second.test".into(), tabs: Default::default() })));
+        this.model.select_tab("second");
+        this.prepare_browsers(window, cx);
+        assert_eq!(this.browsers["page"].view, old);
+        assert!(this.browsers.contains_key("second-page"));
+        this.model.space_mut("s").unwrap().machine = Some("other".into());
+        this.prepare_browsers(window, cx);
+        assert!(!this.browsers.contains_key("page"));
+        assert_eq!(crate::browser_chrome::state("second-page")["remote"], true);
+        old.update(cx, |page, cx| page.navigate("https://late.test".into(), window, cx));
+        assert_eq!(old.read(cx).current_url(), "https://example.com");
+        this.model.space_mut("s").unwrap().machine = None;
+        this.prepare_browsers(window, cx);
+        assert!(this.browsers.is_empty(), "must not silently reuse the local profile after a machine change");
+
+        // The incoming remote doc qualifies s as box/s. Even differently named
+        // panes of a local box/s must be retired before that document lands.
+        let incoming = crate::mirror::Document::capture(&this.model, None);
+        this.model.space_mut("s").unwrap().id = "box/s".into();
+        this.model.active = Some("box/s".into());
+        this.prepare_browsers(window, cx);
+        assert!(this.browsers.contains_key("second-page"));
+        this.documents.entry("box".into()).or_default().connected = true;
+        let read = crate::mirror_sync::Outcome::Read(incoming, 1);
+        this.documents_updated(None, vec![("box".into(), read)], window, cx);
+        assert!(this.browsers.is_empty());
+        this.prepare_browsers(window, cx);
+        assert!(!this.browsers.contains_key("second-page"), "ambiguous ownership must stay blocked");
+    });
+}
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[test]
+fn browser_machine_guard_document_changes() {
+    in_own_process("browser_profile_documents");
+}
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[gpui::test]
+fn browser_profile_documents(cx: &mut TestAppContext) {
+    use super::browser_profiles::Access;
+    use crate::mirror_sync::Outcome;
+    if !running_alone("browser_profile_documents") { return; }
+    let (view, cx) = review_browser_window(cx);
+    view.update_in(cx, |this, window, cx| {
+        this.core = browser_test_core("first");
+        this.model.space_mut("s").unwrap().machine = None;
+        this.documents.entry(String::new()).or_default().available = true;
+        this.prepare_browsers(window, cx);
+        let original = this.browsers["page"].view.clone();
+        let doc = crate::mirror::Document::capture(&this.model, None);
+        this.documents.entry("box".into()).or_default().connected = true;
+        this.documents_updated(None, vec![("box".into(), Outcome::Read(doc.clone(), 1))], window, cx);
+        this.model.active = Some("box/s".into());
+        this.prepare_browsers(window, cx);
+        assert_eq!(crate::browser_chrome::state("box/page")["remote"], true);
+        this.model.active = Some("s".into());
+        this.prepare_browsers(window, cx);
+        assert_eq!(this.browsers["page"].view, original, "qualified ids are independent");
+
+        this.reconnected(browser_test_core("second"), window, cx);
+        assert!(!this.browsers.contains_key("page"), "retire old local ownership before swapping cores");
+        this.documents_updated(None, vec![(String::new(), Outcome::Unavailable("offline".into()))], window, cx);
+        this.prepare_browsers(window, cx);
+        assert!(!this.browsers.contains_key("page"));
+        this.documents_updated(None, vec![(String::new(), Outcome::Read(doc.clone(), 1))], window, cx);
+        this.prepare_browsers(window, cx);
+        let owner = crate::browser::profile_path(&crate::mods::app_dir().join("browser-profiles"), "s").with_extension("owner");
+        let first = this.browser_profiles["s"].clone();
+        assert!(matches!(*first, Access::Review));
+        this.choose_profile("s", "page", &first, false, cx);
+        this.choose_profile("s", "page", &first, true, cx);
+        this.prepare_browsers(window, cx);
+        assert!(!this.browsers.contains_key("page"));
+        assert_eq!(std::fs::read_to_string(&owner).unwrap(), "first");
+        let cancelled = this.browser_profiles["s"].clone();
+        assert!(matches!(*cancelled, Access::Cancelled));
+        this.choose_profile("s", "page", &cancelled, false, cx);
+        let stale = this.browser_profiles["s"].clone();
+        this.documents_updated(None, vec![(String::new(), Outcome::Read(doc, 2))], window, cx);
+        this.prepare_browsers(window, cx);
+        this.choose_profile("s", "page", &stale, true, cx);
+        assert!(matches!(*this.browser_profiles["s"], Access::Review));
+        let current = this.browser_profiles["s"].clone();
+        this.choose_profile("s", "page", &current, true, cx);
+        this.prepare_browsers(window, cx);
+        assert_ne!(this.browsers["page"].view, original);
+        assert_eq!(std::fs::read_to_string(&owner).unwrap(), "second");
+        this.documents_updated(None, vec![(String::new(), Outcome::Read(Default::default(), 3))], window, cx);
+        assert!(!this.browsers.contains_key("page"));
+        assert!(this.browsers.contains_key("box/page"));
+    });
+}
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[test]
+fn browser_machine_guard_late_events_and_profile_errors() {
+    in_own_process("browser_profile_errors");
+}
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[gpui::test]
+fn browser_profile_errors(cx: &mut TestAppContext) {
+    use super::browser_profiles::Access;
+    if !running_alone("browser_profile_errors") { return; }
+    let (view, cx) = review_browser_window(cx);
+    let path = crate::browser::profile_path(&crate::mods::app_dir().join("browser-profiles"), "s");
+    std::fs::create_dir_all(&path).unwrap(); // Legacy site data, no owner marker.
+    view.update_in(cx, |this, _, cx| {
+        this.documents.entry(String::new()).or_default().available = true;
+        this.core = browser_test_core("local");
+        let remote = this.browsers["page"].view.clone();
+        remote.update(cx, |_, cx| cx.emit(crate::browser::BrowserEvent::Navigated {
+            tab: "initial".into(), url: "https://stale.test".into(),
+        }));
+        // The event is queued, but the model has moved before the next render.
+        this.model.space_mut("s").unwrap().machine = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
+        let Some(super::Content::Browser { url, .. }) = this.model.tab("tab").unwrap().root.find("page").unwrap().content() else { panic!() };
+        assert_eq!(url, "https://example.com");
+        let prompt = this.browser_profiles["s"].clone();
+        assert!(matches!(*prompt, Access::Review));
+        std::fs::create_dir(path.with_extension("owner")).unwrap();
+        this.choose_profile("s", "page", &prompt, true, cx);
+        this.prepare_browsers(window, cx);
+        let error = this.browser_profiles["s"].clone();
+        assert!(matches!(*error, Access::Error(_)));
+        assert!(!this.browsers.contains_key("page"));
+        let marker = path.with_extension("owner");
+        std::fs::remove_dir(&marker).unwrap();
+        this.choose_profile("s", "page", &error, false, cx);
+        this.prepare_browsers(window, cx);
+        assert!(matches!(*this.browser_profiles["s"], Access::Review));
+        assert!(!this.browsers.contains_key("page"));
+
+        // Failed marker removal must revoke even a matching owner after restart.
+        std::fs::create_dir(&marker).unwrap();
+        super::browser_profiles::note_remote_profile(&mut this.browser_profiles, "s");
+        std::fs::remove_dir(&marker).unwrap();
+        std::fs::write(&marker, "local").unwrap();
+        this.browser_profiles.clear();
+        this.prepare_browsers(window, cx);
+        let review = this.browser_profiles["s"].clone();
+        assert!(matches!(*review, Access::Review));
+        assert!(!this.browsers.contains_key("page"));
+        this.choose_profile("s", "page", &review, true, cx);
+        this.prepare_browsers(window, cx);
+        assert!(this.browsers.contains_key("page"));
+    });
+}
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[test]
+fn browser_machine_guard_qualified_collisions() {
+    in_own_process("browser_qualified_collisions");
+}
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[gpui::test]
+fn browser_qualified_collisions(cx: &mut TestAppContext) {
+    if !running_alone("browser_qualified_collisions") { return; }
+    let (view, cx) = review_browser_window(cx);
+    view.update_in(cx, |this, window, cx| {
+        this.core = browser_test_core("local");
+        this.documents.entry(String::new()).or_default().available = true;
+        let mut remote = super::Model::default();
+        remote.add_space("other", "Remote", "", super::Tab::with_pane("tab", "Browser", super::Node::block("page", super::Content::Browser { url: "https://remote.test".into(), tabs: Default::default() })));
+        let incoming = crate::mirror::Document::capture(&remote, None);
+        for (tab, pane) in [("local-tab", "box/page"), ("box/tab", "local-page")] {
+            this.model.spaces.clear();
+            this.model.add_space("local", "Local", "", super::Tab::with_pane(tab, "Browser", super::Node::block(pane, super::Content::Browser { url: "https://local.test".into(), tabs: Default::default() })));
+            this.prepare_browsers(window, cx);
+            let old = this.browsers[pane].view.clone();
+            this.discard_replaced_browsers(&incoming, Some("box"), window, cx);
+            assert!(!this.browsers.contains_key(pane), "retire {pane} before installation");
+            old.update(cx, |page, cx| page.navigate("https://late.test".into(), window, cx));
+            assert_eq!(old.read(cx).current_url(), "https://local.test");
+            incoming.replace(&mut this.model, Some("box"));
+            for space in ["box/other", "local"] {
+                this.model.active = Some(space.into());
+                this.prepare_browsers(window, cx);
+                assert!(this.browsers.is_empty(), "ambiguous {pane} in {space}");
+            }
+            for name in ["browser.navigate", "browser.tab.new", "browser.new"] {
+                let args = json!({"pane":pane,"url":"https://wrong.test","place":"right"});
+                assert!(this.browser_command(name, &args, window, cx).is_err(), "{name}");
+            }
+        }
+    });
+}
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[test]
+fn browser_machine_guard_navigation() {
+    in_own_process("browser_navigation_replacement");
+}
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[gpui::test]
+fn browser_navigation_replacement(cx: &mut TestAppContext) {
+    if !running_alone("browser_navigation_replacement") { return; }
+    let (view, cx) = review_browser_window(cx);
+    view.update_in(cx, |this, window, cx| {
+        this.core = browser_test_core("local");
+        this.documents.entry(String::new()).or_default().available = true;
+        this.model.space_mut("s").unwrap().machine = None;
+        this.prepare_browsers(window, cx);
+        let old = this.browsers["page"].view.clone();
+        let same = crate::mirror::Document::capture(&this.model, None);
+        this.discard_replaced_browsers(&same, None, window, cx);
+        assert_eq!(this.browsers["page"].view, old);
+        old.update(cx, |_, cx| cx.emit(crate::browser::BrowserEvent::Navigated {
+            tab: "initial".into(), url: "https://example.com".into(),
+        }));
+        let mut next = super::Model::default();
+        same.replace(&mut next, None);
+        let node = next.tab_mut("tab").unwrap().root.find_mut("page").unwrap();
+        let super::Kind::Block { content: super::Content::Browser { url, .. } } = &mut node.kind else { panic!() };
+        *url = "https://replacement.test".into();
+        let replacement = crate::mirror::Document::capture(&next, None);
+        this.discard_replaced_browsers(&replacement, None, window, cx);
+        assert!(!this.browsers.contains_key("page"));
+        replacement.replace(&mut this.model, None);
+        this.prepare_browsers(window, cx);
+        assert_ne!(this.browsers["page"].view, old);
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
+        let Some(super::Content::Browser { url, .. }) = this.model.tab("tab").unwrap().root.find("page").unwrap().content() else { panic!() };
+        assert_eq!(url, "https://replacement.test");
+        this.browsers["page"].view.update(cx, |_, cx| cx.emit(crate::browser::BrowserEvent::Navigated {
+            tab: "initial".into(), url: url.clone(),
+        }));
+        this.browser_command("browser.navigate", &json!({"pane":"page","url":"https://newer.test"}), window, cx).unwrap();
+    });
+    cx.run_until_parked();
+    view.update(cx, |this, _| {
+        let Some(super::Content::Browser { url, tabs }) = this.model.tab("tab").unwrap().root.find("page").unwrap().content() else { panic!() };
+        assert_eq!(url, "https://newer.test");
+        assert_eq!(tabs.url(), Some(url.as_str()));
+    });
+}

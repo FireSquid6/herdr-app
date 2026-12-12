@@ -967,7 +967,13 @@ The main ones:
   render, stay live in hidden tabs and behind zoom, and close when their pane
   disappears or its owning space/machine changes. Local CEF profiles live under
   `browser-profiles/` in the app home, isolated per space (cookies/site storage
-  may persist there). This is an experimental fork, not a production browser or
+  may persist there). Profiles use the **full** space ID, including any machine
+  prefix. Switching spaces does not move or authorize data. A changed machine
+  or unknown previous owner (including an older profile without an `.owner`
+  file) requires a local choice before reuse: cookies, including localhost
+  cookies, could reach different services. Cancel keeps pages closed without
+  erasing data; review again in the pane. Mods and commands cannot approve.
+  This is an experimental fork, not a production browser or
   a completed security/performance audit.
   Chrome is one trusted mod selected globally by `browser_chrome`. Its
   `props().pane` identifies the page; `browserState(pane)` returns URL, workspace,
