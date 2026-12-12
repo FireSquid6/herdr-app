@@ -211,13 +211,22 @@ impl AppWindow {
         let Kind::Block { content: Content::Browser { url, tabs } } = &mut node.kind else { return Err("target is not a browser pane".into()) };
         let mut next = tabs.clone();
         next.ensure(url);
-        let target = Self::arg(args, "tab").unwrap_or(&next.selected).to_owned();
+        let target = match name {
+            "browser.tab.next" | "browser.tab.prev" => {
+                let count = next.items.len();
+                let current = next.items.iter().position(|tab| tab.id == next.selected)
+                    .ok_or("no selected browser tab")?;
+                let step = if name == "browser.tab.next" { 1 } else { count - 1 };
+                next.items[(current + step) % count].id.clone()
+            }
+            _ => Self::arg(args, "tab").unwrap_or(&next.selected).to_owned(),
+        };
         let ok = match name {
             "browser.tab.new" => {
                 let input = Self::arg(args, "url").unwrap_or(&self.person.browser_url);
                 next.insert(id.clone(), settings::browser::target(input, &self.person.browser_search)); true
             }
-            "browser.tab.select" => next.select(&target),
+            "browser.tab.select" | "browser.tab.next" | "browser.tab.prev" => next.select(&target),
             "browser.tab.close" => next.close(&target),
             "browser.tab.move" => {
                 let index = args.get("index").and_then(Value::as_u64).ok_or("browser.tab.move index must be a nonnegative integer")?;
@@ -364,6 +373,7 @@ impl AppWindow {
 pub(super) struct BrowserKeys {
     bindings: Vec<(String, KeyBinding, String)>,
     pending: Vec<Keystroke>,
+    pending_focus: Option<FocusHandle>,
     since: Option<Instant>,
 }
 
@@ -371,8 +381,20 @@ pub(super) struct BrowserKeys {
 impl BrowserKeys {
     pub fn reload(&mut self, cx: &gpui::App) {
         self.pending.clear();
-        self.bindings = crate::keys::listing().into_iter().filter_map(|(section, keys, action)| {
-            if section != "global" && !section.starts_with("layout:") { return None; }
+        self.pending_focus = None;
+        let defaults: Value = serde_json::from_str(crate::keys::DEFAULTS).expect("valid shipped keys");
+        let mut keys = crate::keys::listing();
+        // Last match wins. An unchanged global is a fallback, not a user override.
+        keys.sort_by_key(|(section, key, action)| match section.as_str() {
+            "global" if defaults["global"][key].as_str() == Some(action) => 0,
+            "browser" => 1,
+            "global" => 2,
+            _ => 3,
+        });
+        self.bindings = keys.into_iter().filter_map(|(section, keys, action)| {
+            if !matches!(section.as_str(), "global" | "browser") && !section.starts_with("layout:") {
+                return None;
+            }
             let binding = KeyBinding::load_with_dummy_mapper(&keys, Box::new(ShellAction::new(action.clone())), None, false, None, cx.platform_info().os).ok()?;
             Some((section, binding, action))
         }).collect();
@@ -382,7 +404,7 @@ impl BrowserKeys {
         if self.since.is_some_and(|since| since.elapsed() > Duration::from_secs(1)) { self.pending.clear(); }
         self.pending.push(key.clone());
         let matches = |pending: &[Keystroke]| self.bindings.iter().rev().find_map(|(section, binding, action)| {
-            if section != "global" && section.strip_prefix("layout:") != Some(layout) { return None; }
+            if section.strip_prefix("layout:").is_some_and(|name| name != layout) { return None; }
             binding.match_keystrokes(pending).map(|more| (more, action.clone()))
         });
         let mut matched = matches(&self.pending);
@@ -411,20 +433,32 @@ impl AppWindow {
         let this = cx.entity().downgrade();
         cx.intercept_keystrokes(move |event, window, cx| {
             let _ = this.update(cx, |this, cx| {
-                if !this.browsers.values().any(|slot| slot.view.read(cx).focus_handle(cx).contains_focused(window, cx)) { return; }
-                let (matched, action) = this.browser_keys.action(&event.keystroke, &this.layout_name);
+                let keys = &mut this.browser_keys;
+                if keys.pending_focus.take().is_some_and(|focus| !focus.is_focused(window)) {
+                    keys.pending.clear();
+                }
+                let Some((pane, _)) = this.browsers.iter().find(|(_, slot)| {
+                    slot.view.read(cx).focus_handle(cx).contains_focused(window, cx)
+                }) else { return };
+                let (matched, action) = keys.action(&event.keystroke, &this.layout_name);
+                if !keys.pending.is_empty() { keys.pending_focus = window.focused(cx); }
                 if !matched { return; }
                 cx.stop_propagation();
-                if let Some(action) = action {
-                    if let Ok(value) = serde_json::from_str::<serde_json::Map<String, Value>>(&action) {
-                        match (crate::keys::CommandBinding { value }).command() {
-                            Ok((name, args)) => this.run_key(&name, args, window, cx),
-                            Err(error) => this.command_error("Key binding", &error, window, cx),
-                        }
-                    } else if action != "terminal" {
-                        this.run_action(&action, window, cx);
+                let Some(action) = action else { return };
+                let (name, mut args) = if let Ok(value) = serde_json::from_str(&action) {
+                    match (crate::keys::CommandBinding { value }).command() {
+                        Ok(command) => command,
+                        Err(error) => return this.command_error("Key binding", &error, window, cx),
                     }
+                } else {
+                    (action, Value::Null)
+                };
+                // Keyboard focus can move before the model selection catches up.
+                if (name.starts_with("browser.tab.") || name == "browser.focus_address")
+                    && !name.contains(':') && args["pane"].is_null() {
+                    args["pane"] = json!(pane);
                 }
+                this.run_key(&name, args, window, cx);
             });
         })
     }

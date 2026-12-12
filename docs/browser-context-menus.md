@@ -102,8 +102,8 @@ menu capability.
 Normal editing aliases are Ctrl+C/X/V, Ctrl+Shift+V (plain-text Paste / MatchStyle
 equivalent), Ctrl+Insert (Copy), Shift+Insert (Paste), Shift+Delete (Cut), without
 Alt/Meta. Ctrl+Shift+C/X/Insert/Delete are not clipboard aliases. Explicit custom
-global/layout bindings retain precedence. General new-browser shortcuts (#3),
-popup/opener behavior (#6) and reopen (#7) remain deferred.
+global/layout bindings retain precedence over the `browser` shortcuts in
+`keys.json`. Popup/opener behavior (#6) and reopen (#7) remain deferred.
 
 ## Evidence and remaining acceptance
 
@@ -139,5 +139,5 @@ Final suites: 476 native and 429 default-off unit passes (one ignored each),
 30 integration passes per configuration, pixel tests and 114 script tests.
 Parent results distinguish actual Wayland exchange, native semantic probes and
 stubbed tests. These are owned fixtures, not universal website certification;
-rich clipboard, general browser shortcuts and real-desktop testing remain outside
+rich clipboard and real-desktop testing remain outside
 this delivery. Historical failed/intermediate receipts are retained honestly.

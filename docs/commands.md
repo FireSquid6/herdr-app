@@ -35,6 +35,22 @@ Select a browser tab without recreating its page.
 | `pane` | no |
 | `tab` | yes |
 
+## `browser.tab.next`
+
+Select the next browser tab in strip order, wrapping to the first.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `browser.tab.prev`
+
+Select the previous browser tab in strip order, wrapping to the last.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
 ## `browser.tab.close`
 
 Close a browser tab (selected by default); the last closes its pane.

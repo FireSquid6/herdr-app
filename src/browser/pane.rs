@@ -679,7 +679,7 @@ impl BrowserPane {
 }
 impl Render for BrowserPane {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().track_focus(&self.focus).size_full().overflow_hidden()
+        div().track_focus(&self.focus).key_context("Browser").size_full().overflow_hidden()
             .when_some(self.chrome.clone(), |el, root| el.child(root))
 
     }

@@ -106,6 +106,11 @@ Browser panes have independent browser tabs (not Herdr workspace tabs).
 `browser.tab.new {pane?, url?}` opens the configured homepage by default;
 `browser.tab.select {pane?, tab}`, `browser.tab.move {pane?, tab, index}`
 (zero-based), and `browser.tab.close {pane?, tab?}` select/reorder/close them.
+`browser.tab.next {pane?}` and `browser.tab.prev {pane?}` wrap in strip order.
+The `browser` section of `keys.json` binds Ctrl+T/W, Ctrl+Tab/Shift+Tab, and
+Ctrl+L to new/close, next/previous and focus address in the page or address
+field. Explicit global and layout bindings override these; unchanged shipped
+globals are fallbacks. Add this section manually to edited keys files.
 Closing the last closes its pane. The globally selected `browser_chrome` mod
 owns the tab strip; `browserState(pane).tabs` and `.active_tab` expose it.
 Loaded inactive tabs retain live state/history without hidden frame uploads.
@@ -149,8 +154,7 @@ direct website-copy-button-to-OS bridge. The OS clipboard is shared across space
 Normal page editing aliases are Ctrl+C/X/V, Ctrl+Shift+V (plain-text Paste),
 Ctrl+Insert (Copy), Shift+Insert (Paste), Shift+Delete (Cut), without Alt/Meta.
 Ctrl+Shift+C/X/Insert/Delete are not clipboard aliases. Explicit global/layout
-bindings still take precedence; general browser shortcuts/popups/reopening remain
-deferred.
+bindings still take precedence. Popup handling and reopening remain deferred.
 Trusted chrome owns page/address context menus with host-issued one-shot tokens:
 `browser.address_context {pane?, owner, selection?}` acquires an exact-editor-focus
 and UTF-16-selection-bound address token; `browser.context_action {pane?, token,

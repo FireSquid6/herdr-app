@@ -763,6 +763,7 @@ shortcuts must then be added by hand.
 ```json
 {
   "global":   { "ctrl-shift-t": "tab.new", "ctrl-shift-o": "pane.split:right", "alt-1": "space.select:1" },
+  "browser": { "ctrl-t": "browser.tab.new", "ctrl-w": "browser.tab.close", "ctrl-tab": "browser.tab.next", "ctrl-shift-tab": "browser.tab.prev", "ctrl-l": "browser.focus_address" },
   "terminal": { "ctrl-shift-c": "terminal.copy", "ctrl-left": "send:\u001bb", "ctrl-1": "terminal" },
   "layout:terminals": { "ctrl-shift-pagedown": "space.next", "ctrl-shift-pageup": "space.prev" },
   "mod:editor": { "ctrl-s": "editor.save" }
@@ -770,8 +771,15 @@ shortcuts must then be added by hand.
 ```
 
 - Sections: `global`, `layout:<name>` (while `layouts/<name>.json` shows),
-  `terminal` (a terminal has focus), `mod:<name>`. The more specific section
+  `terminal` (a terminal has focus), `browser`, `mod:<name>`. The more specific section
   wins: `layout:terminals` over `global`, `terminal` over both.
+- `browser` applies only inside a native browser pane, including its address
+  field. The example shows its defaults. Copy the section into an edited file
+  to opt in; change or remove individual entries to rebind or unbind them.
+  Active layout bindings and explicit globals win over `browser`, which wins
+  over unchanged shipped globals (so Ctrl+Tab cycles browser tabs here, Herdr
+  tabs elsewhere). Use `"ctrl-tab": {"command":"tab.next"}` in `global` to
+  explicitly keep that same global action even inside a browser.
 - An action is a command (`name`, or `name:value`: the value fills the
   command's first argument), `send:<text>` (types into the terminal),
   `<mod>.<command>` (delivered to that mod's `nextCommand()`), or `terminal`
@@ -880,6 +888,7 @@ The main ones:
   `space` applies only to a new tab; split placement follows its target `pane`.
   Each browser pane has its own independent live browser tabs. Use
   `browser.tab.new {pane?, url?}` (configured homepage by default),
+  `browser.tab.next {pane?}` and `browser.tab.prev {pane?}` (wrap in strip order),
   `browser.tab.select {pane?, tab}`, `browser.tab.move {pane?, tab, index}`
   (zero-based index), and `browser.tab.close {pane?, tab?}` (selected by default).
   Closing the last browser tab closes the pane; `browser.new` still creates a pane.
@@ -897,7 +906,7 @@ The main ones:
   `browser.stop {pane?}`, `browser.focus_address {pane?}` target the focused
   browser by default. `herdr-app ls` includes each tab's `panes` with browser
   pane IDs, last URLs, durable `browser_tabs` and live `browser_state`; the existing `terminals` array remains available. Bind these in `keys.json` or invoke from a personal mod;
-  no general browser shortcuts are imposed. Explicit global/layout keys take
+  see the `browser` defaults above. Explicit global/layout keys take
   precedence while a browser or its address field has focus. Ordinary page
   clipboard aliases are Ctrl+C/X/V, Ctrl+Shift+V (plain-text Paste), Ctrl+Insert
   (Copy), Shift+Insert (Paste) and Shift+Delete (Cut), without Alt/Meta. Ctrl+Shift+C,

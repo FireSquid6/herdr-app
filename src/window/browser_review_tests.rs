@@ -5,9 +5,18 @@ const REVIEW_CHROME: &str = r#"
 import { View, div } from 'gpui-kit';
 import { Input, InputState } from 'gpui-base';
 import { BrowserPage } from 'herdr-browser';
-import { props } from 'herdr';
+import { props, nextCommand, setShared } from 'herdr';
 export default class extends View {
-  init() { this.input = InputState.new({value: 'https://example.com'}); }
+  init(_props, cx) {
+    this.input = InputState.new({value: 'https://example.com'});
+    this.input.on('submit', () => setShared('review.address', this.input.value()));
+    cx.spawn(async () => {
+      for (;;) if (await nextCommand() === 'focus_address') {
+        this.input.focus();
+        this.input.set_selected_range({ start: 0, end: this.input.value().length });
+      }
+    });
+  }
   render() { return div().size_full().flex().flex_col()
     .child(Input.new(this.input).h(40).w_full())
     .child(div().flex_1().child(BrowserPage(props().pane))); }
@@ -109,6 +118,75 @@ fn browser_chrome_mod_keys(cx: &mut TestAppContext) {
     }
 }
 
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[test]
+fn browser_bindings_follow_keyboard_focus_and_reload() {
+    in_own_process("browser_shortcut_focus");
+}
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[gpui::test]
+fn browser_shortcut_focus(cx: &mut TestAppContext) {
+    if !running_alone("browser_shortcut_focus") { return; }
+    let (view, cx) = review_browser_window(cx);
+    // GPUI's clock stays parked before the first CEF tick.
+    view.update_in(cx, |this, window, cx| {
+        this.model.space_mut("s").unwrap().machine = None;
+        this.documents.entry("".into()).or_default().available = true;
+        this.sync(window, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let page = view.update(cx, |this, _| this.bounds.borrow()["page"].center());
+    cx.simulate_click(page, Default::default());
+    cx.run_until_parked();
+
+    let state = || crate::browser_chrome::state("page");
+    cx.simulate_keystrokes("ctrl-t");
+    assert_eq!(state()["tabs"].as_array().unwrap().len(), 2);
+    let second = state()["active_tab"].clone();
+    cx.simulate_keystrokes("ctrl-tab");
+    assert_eq!(state()["active_tab"], "initial");
+    cx.simulate_keystrokes("ctrl-shift-tab");
+    assert_eq!(state()["active_tab"], second);
+
+    cx.simulate_keystrokes("ctrl-l");
+    cx.simulate_keystrokes("a b backspace c enter");
+    assert_eq!(crate::mods::shared("review.address"), Some(json!("ac")));
+    // Keyboard focus still belongs to the address field during a model selection change.
+    view.update(cx, |this, _| { this.model.focus_pane("term"); });
+    cx.simulate_keystrokes("ctrl-w");
+    assert_eq!(state()["active_tab"], "initial");
+
+    std::fs::write(crate::keys::path(), json!({
+        "browser": {
+            "ctrl-y": {"command":"browser.tab.new", "args":{"pane":"page"}},
+            "ctrl-tab":"browser.tab.close"
+        },
+        "global": {"ctrl-tab":"browser.tab.next"}
+    }).to_string()).unwrap();
+    view.update_in(cx, |this, window, cx| {
+        this.watched.keys = None;
+        this.reload_config(window, cx);
+    });
+    cx.simulate_click(page, Default::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-t");
+    assert_eq!(state()["tabs"].as_array().unwrap().len(), 1);
+    cx.simulate_keystrokes("ctrl-y");
+    assert_ne!(state()["active_tab"], "initial");
+    cx.simulate_keystrokes("ctrl-tab");
+    assert_eq!(state()["tabs"].as_array().unwrap().len(), 2);
+    assert_eq!(state()["active_tab"], "initial");
+
+    view.update_in(cx, |this, window, cx| this.terms["term"].focus.focus(window, cx));
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, _| assert!(this.terms["term"].focus.is_focused(window)));
+    cx.simulate_keystrokes("ctrl-y");
+    assert_eq!(state()["tabs"].as_array().unwrap().len(), 2);
+    assert_eq!(state()["active_tab"], "initial");
+}
+
 #[test]
 fn clicking_browser_fallbacks_targets_the_real_pane() {
     in_own_process("browser_fallback_selection");
@@ -201,8 +279,13 @@ fn browser_tab_model_commands(cx: &mut TestAppContext) {
         assert_eq!(tabs.items.len(), 2);
         assert_eq!(tabs.items[0].url, "https://example.com");
         let initial = tabs.items[0].id.clone();
+        let third = run(this, "browser.tab.new", json!({"pane":"page"}))["tab"].clone();
         run(this, "browser.tab.move", json!({"pane":"page","tab":id,"index":0}));
         run(this, "browser.tab.select", json!({"pane":"page","tab":initial}));
+        assert_eq!(run(this, "browser.tab.next", json!({"pane":"page"}))["tab"], third);
+        assert_eq!(run(this, "browser.tab.next", json!({"pane":"page"}))["tab"], id);
+        assert_eq!(run(this, "browser.tab.prev", json!({"pane":"page"}))["tab"], third);
+        run(this, "browser.tab.close", json!({"pane":"page","tab":third}));
         run(this, "browser.tab.close", json!({"pane":"page","tab":id}));
         assert!(this.model.tab_of("term").is_some());
         run(this, "browser.tab.close", json!({"pane":"page"}));
