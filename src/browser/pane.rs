@@ -1,7 +1,7 @@
 use super::{bridge::Callbacks, surface::Geometry};
 use cef::{ImplBrowser, ImplBrowserHost, ImplFrame};
 use gpui::{prelude::*, *};
-use gpui_shell::{ShellRoot, ShellRuntime};
+use herdr_shell::{ShellRoot, ShellRuntime};
 use std::{
     cell::RefCell,
     path::PathBuf,
@@ -326,6 +326,12 @@ impl BrowserPane {
         }), self.page_view.downgrade());
     }
     /// Chrome is an ordinary app-owned mod copy, including hot reload and close.
+    pub fn replace_chrome_runtime(&mut self, runtime: Rc<ShellRuntime>) {
+        self.chrome = None;
+        self.chrome_copy = 0;
+        self.chrome_runtime = runtime;
+    }
+
     pub fn set_chrome(&mut self, root: Option<Entity<ShellRoot>>, copy: u64, cx: &mut Context<Self>) {
         if self.chrome_copy == copy { return; }
         self.chrome = root;
@@ -489,7 +495,7 @@ impl BrowserPane {
                     host.send_mouse_move_event(Some(&this.mouse(event.position)), 0);
                 }
             }))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, _| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| {
                 if let Some(host) = this.host() {
                     let delta = event.delta.pixel_delta(px(20.));
                     host.send_mouse_wheel_event(

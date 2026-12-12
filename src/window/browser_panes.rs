@@ -342,11 +342,11 @@ pub(super) struct BrowserKeys {
 
 #[cfg(all(feature = "browser", target_os = "linux"))]
 impl BrowserKeys {
-    pub fn reload(&mut self) {
+    pub fn reload(&mut self, cx: &gpui::App) {
         self.pending.clear();
         self.bindings = crate::keys::listing().into_iter().filter_map(|(section, keys, action)| {
             if section != "global" && !section.starts_with("layout:") { return None; }
-            let binding = KeyBinding::load(&keys, Box::new(ShellAction::new(action.clone())), None, false, None, &gpui::DummyKeyboardMapper).ok()?;
+            let binding = KeyBinding::load_with_dummy_mapper(&keys, Box::new(ShellAction::new(action.clone())), None, false, None, cx.platform_info().os).ok()?;
             Some((section, binding, action))
         }).collect();
     }
@@ -380,7 +380,7 @@ impl BrowserKeys {
 #[cfg(all(feature = "browser", target_os = "linux"))]
 impl AppWindow {
     pub(super) fn install_browser_keys(&mut self, cx: &mut Context<Self>) -> Subscription {
-        self.browser_keys.reload();
+        self.browser_keys.reload(cx);
         let this = cx.entity().downgrade();
         cx.intercept_keystrokes(move |event, window, cx| {
             let _ = this.update(cx, |this, cx| {

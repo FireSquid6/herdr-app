@@ -333,7 +333,7 @@ fn browser_selected_owner_before_render(cx: &mut TestAppContext) {
         *content = super::Content::Browser { url:"https://a.test".into(), tabs:tabs.clone() };
         // Construct the native owner but never yield to its CEF creation timer:
         // all queued actions and assertions run in this single window update.
-        let runtime = gpui_shell::ShellRuntime::new_isolated_with_components(crate::browser_chrome::components()).unwrap();
+        let runtime = herdr_shell::ShellRuntime::new_isolated_with_components(crate::browser_chrome::components()).unwrap();
         this.runtime = Some(runtime);
         this.prepare_browsers(window, cx);
         let native = this.browsers["page"].view.clone();

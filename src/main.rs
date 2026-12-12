@@ -1,6 +1,8 @@
 // Windows: a window app, but tests inherit Cargo's console for their child processes.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod alert;
+mod badge;
 mod bench;
 #[cfg(all(feature = "browser", target_os = "linux"))]
 mod browser;
@@ -20,7 +22,8 @@ mod mirror;
 mod mirror_sync;
 mod place;
 mod persist;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod macos;
 #[cfg(target_os = "macos")]
 mod macos_check;
@@ -42,6 +45,7 @@ mod update_notes;
 mod vt;
 mod win32_keys;
 mod window;
+mod wsl;
 
 use gpui::*;
 
@@ -55,7 +59,7 @@ Usage:
   herdr-app feedback <text>        draft feedback for the person to review and send
   herdr-app commands               every command, its arguments, what it does
   herdr-app status                 what the window shows, and any errors
-  herdr-app shot [file.png]        save the last window frame (default: herdr-shot.png)
+  herdr-app shot [file.png]        save the current window frame (default: herdr-shot.png)
   herdr-app check <mod folder>     load a mod once and report what's wrong
   herdr-app --skill                Agent Skill: driving the window, and where hc fits
   herdr-app --version
@@ -66,6 +70,12 @@ agents. The app shows them and arranges them in spaces and tabs.
 
 Home: ~/.config/herdr-app (HERDR_APP_HOME picks another).
 ";
+
+/// The folder tests put their scratch data in: `HERDR_TEST_TMPDIR` if set, else /var/tmp.
+#[cfg(test)]
+fn test_tmp() -> std::path::PathBuf {
+    std::env::var_os("HERDR_TEST_TMPDIR").map_or_else(|| "/var/tmp".into(), Into::into)
+}
 
 /// A Windows window app has no console: answers to `herdr-app ls` and the
 /// like go to the terminal it was started from. Output already piped (agents,
@@ -78,6 +88,24 @@ fn attach_console() {
     if out.is_null() || out == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
         unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
+}
+
+fn link_check_path(args: &[String]) -> Option<&std::path::Path> {
+    let mut paths = args.iter().filter(|arg| !matches!(arg.as_str(), "--print-spec" | "--watch" | "--dev"));
+    let path = paths.next()?;
+    (!path.starts_with('-') && paths.next().is_none()).then(|| std::path::Path::new(path))
+}
+
+fn prepare_wsl_check() -> Result<(), String> {
+    if !cfg!(windows) || !settings::path().try_exists().map_err(|e| e.to_string())? { return Ok(()); }
+    let Ok(choices) = settings::load_connection_choices() else { return Ok(()) };
+    wsl::init(choices.wsl);
+    if let Some(distro) = wsl::active() {
+        // A check runs real mod operations. Never fall back to an unvalidated `hc`.
+        let bin = core_bin::find(choices.core.as_deref())?.ok_or_else(|| format!("No guest herdr-core found in WSL ({distro}); install it in Setup before checking mods."))?;
+        core_bin::use_core(bin);
+    }
+    Ok(())
 }
 
 fn main() {
@@ -95,8 +123,26 @@ fn main() {
     }
     // `herdr-app check <mod>` / `herdr-app types <mod>`: gpui-shell's own checker, with Herdr's module installed.
     if matches!(args.get(1).map(String::as_str), Some("check" | "types")) {
+        if args[1] == "check" && let Err(error) = prepare_wsl_check() {
+            eprintln!("herdr-app check: {error}");
+            std::process::exit(1);
+        }
         mods::install_check_policy();
-        gpui_shell::host::main_with_components(browser_chrome::components());
+        if args[1] == "check" && let Some(path) = link_check_path(&args[2..]) {
+            let dir = if path.is_file() { path.parent().unwrap_or(path) } else { path };
+            match mods::check_link_mod(dir) {
+                Ok(true) if dir.join("link.js").is_file() && !dir.join("main.js").is_file() => {
+                    println!("check passed: {}", dir.display());
+                    return;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("herdr-app check: {error:#}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        herdr_shell::host::main_with_components(browser_chrome::components());
         return;
     }
     if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "feedback" | "shot")) {
@@ -121,24 +167,28 @@ fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("HERDR_APP_LOG")
-                .unwrap_or_else(|_| "warn,herdr_app=info,gpui_shell=info".into()),
+                // Keep gpui_shell=info for JS console logs (SCRIPT_TARGET = "gpui_shell::script").
+                .unwrap_or_else(|_| "warn,herdr_app=info,herdr_shell=info,gpui_shell=info".into()),
         )
         .init();
 
     update::leave_install_folder();
+    // A first start sizes the app to the screen and the system's text size.
+    let fresh = !settings::path().exists();
+    let person = settings::load_person();
+    update::set_mode(settings::updates_setting(&person).unwrap_or_default());
     if update::apply_on_startup() {
         return;
     }
 
     telemetry::clock();
-    // A first start sizes the app to the screen and the system's text size.
-    let fresh = !settings::path().exists();
     // The core people installed; without one, the setup screen installs it.
-    let person = settings::load_person();
-    let configured = person.as_ref().ok().and_then(|p| p.core.clone());
-    let core: Result<std::sync::Arc<hc::Core>, setup::Need> = match core_bin::find(configured.as_deref()) {
-        None => Err(setup::Need::Install),
-        Some(bin) => {
+    let choices = settings::load_connection_choices().unwrap_or_default();
+    wsl::init(choices.wsl);
+    let core: Result<std::sync::Arc<hc::Core>, setup::Need> = match core_bin::find(choices.core.as_deref()) {
+        Err(error) => Err(setup::Need::Connect(error)),
+        Ok(None) => Err(setup::Need::Install),
+        Ok(Some(bin)) => {
             core_bin::use_core(bin);
             match hc::Core::connect() {
                 // One that can't serve this app gets the screen that fixes it.
@@ -152,8 +202,8 @@ fn main() {
     };
     #[cfg(target_os = "macos")]
     core_bin::install_cli_link();
-    if core.is_ok() {
-        update::after_update();
+    if let Ok(core) = &core {
+        update::after_update(core.clone());
     }
     update::start();
     telemetry::start(settings::telemetry_setting(&person));
@@ -183,10 +233,11 @@ fn main() {
     let application = gpui_platform::application();
     application
         // Mods run programs already; the user's own links (dotfiles, Nix) may point out.
-        .with_assets(gpui_shell::AppAssets::new(mods::app_dir()).following_links())
+        .with_assets(herdr_shell::AppAssets::new(mods::app_dir()).following_links())
         .run(move |cx| {
             #[cfg(all(feature = "browser", target_os = "linux"))]
             browser::install(cx);
+            cx.set_app_identity("dev.herdr.app", "Herdr");
             let fonts = settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
             if let Err(e) = cx.text_system().add_fonts(fonts) {
                 tracing::warn!("bundled fonts not loaded: {e:#}");
@@ -196,6 +247,11 @@ fn main() {
             mods::init(cx);
             // Not restarted for it: the update goes in when the app quits.
             cx.on_app_quit(|cx| {
+                if let Some(active) = wsl::active()
+                    && settings::load_connection_choices().is_ok_and(|choices| choices.wsl.as_deref() != Some(active))
+                {
+                    wsl::keep_awake(false);
+                }
                 let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
                 // Where the window was, for the next start (a quit never asks the window).
                 for w in cx.windows() {
@@ -209,12 +265,13 @@ fn main() {
                 }
                 mods::finish_shared();
                 telemetry::quit();
-                update::apply();
+                let _ = update::apply(update::Apply::Automatic);
                 async {}
             })
             .detach();
             #[cfg(target_os = "macos")]
             macos::init(cx);
+            window::follow_notification_clicks(cx);
             if fresh {
                 let width = cx.primary_display().map(|d| f32::from(d.bounds().size.width));
                 let zoom = settings::first_zoom(width);
