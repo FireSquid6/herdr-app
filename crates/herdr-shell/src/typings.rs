@@ -1018,7 +1018,7 @@ const CONTEXT_AND_VIEW: &str = r#"  /**
     theme(): import("gpui-base").Theme;
 
     /**
-     * Hands a URL to whatever the system opens URLs with. `App::open_url`.
+     * Opens a web URL through the host's link handler (system browser by default).
      *
      * `Link`'s `href` without the element, for the case where the address is
      * not known until something has already happened — the end of a device

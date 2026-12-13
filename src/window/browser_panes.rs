@@ -47,6 +47,39 @@ fn targets_changed(current: &Model, next: &Model, pane: &str) -> bool {
 }
 
 impl AppWindow {
+    #[cfg(all(feature = "browser", target_os = "linux"))]
+    pub(super) fn open_web_link(&mut self, url: &str, origin: crate::links::WebOrigin, window: &mut Window, cx: &mut Context<Self>) {
+        let result = self.web_link_command(url, origin)
+            .and_then(|(name, args)| self.browser_command(name, &args, window, cx));
+        match result {
+            Ok(result) => self.run("pane.focus", json!({"pane":result["pane"]}), window, cx),
+            Err(error) => self.command_error("Open link", &error, window, cx),
+        }
+    }
+
+    #[cfg(all(feature = "browser", target_os = "linux"))]
+    fn web_link_command(&self, url: &str, origin: crate::links::WebOrigin) -> Result<(&'static str, Value), String> {
+        let space = origin.space.as_deref().and_then(|id| self.model.space(id))
+            .ok_or("No source space for browser link")?;
+        if origin.remote || space.machine.is_some() {
+            return Err("Remote browser route unavailable: direct networking is blocked".into());
+        }
+        let active = space.active_tab().ok_or("No tab for browser link")?;
+        let source = origin.pane.or_else(|| active.focused_pane())
+            .ok_or("No source pane for browser link")?;
+        let (owner, _) = pane_owner(&self.model, &source)?;
+        if owner.id != space.id { return Err("Browser link source moved".into()); }
+        let is_browser = |node: &&Node| matches!(node.content(), Some(Content::Browser { .. }));
+        let browser = active.shown().visible_blocks().into_iter().filter(is_browser)
+            .max_by_key(|node| active.focused.as_ref() == Some(&node.id))
+            .or_else(|| space.tabs.iter().flat_map(|tab| tab.root.panes()).find(is_browser));
+        if let Some(browser) = browser {
+            Ok(("browser.tab.new", json!({"pane":browser.id,"url":url})))
+        } else {
+            Ok(("browser.new", json!({"place":"right","pane":source,"url":url})))
+        }
+    }
+
     pub(super) fn discard_stale_browsers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(all(feature = "browser", target_os = "linux"))]
         {

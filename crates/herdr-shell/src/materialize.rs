@@ -139,7 +139,6 @@ mod components;
 mod text_view;
 
 use crate::{
-    capability::is_openable_url,
     engine::ShellRuntime,
     scroll::Scrollable,
     snapshot::RenderSnapshot,
@@ -1274,8 +1273,8 @@ fn materialize_text_view(
                 gpui::ClickEvent::Keyboard(_) => true,
                 gpui::ClickEvent::Touch(click) => !click.long_press,
             };
-            if activate && is_openable_url(url) {
-                cx.open_url(url);
+            if activate {
+                crate::open_url(url, cx);
             }
         });
     }
@@ -1398,7 +1397,7 @@ fn materialize_link(
     if let Some(href) = behavior.href.clone() {
         link = link
             .href(href)
-            .open_with(|href, _, _, cx| cx.open_url(href));
+            .open_with(|href, _, _, cx| crate::open_url(href, cx));
     }
     if let Some(callback) = behavior.on_click {
         let runtime = Rc::downgrade(runtime);

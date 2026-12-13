@@ -102,6 +102,9 @@ Browser prototype (optional Linux `browser` build, native Wayland only):
 `browser.new {url?, place?: "tab" | "right" | "down", space?, pane?}` opens a
 browser pane in an existing local space. `browser.navigate {url, pane?}` accepts
 an HTTP(S) address or search terms.
+Ctrl-clicked terminal HTTP(S) links default to a new browser tab in the source
+space, or split right if it has no browser. Explicit terminal link handlers run
+first. Mod web links use the same integrated browser preference.
 Browser panes have independent browser tabs (not Herdr workspace tabs).
 `browser.tab.new {pane?, url?}` opens the configured homepage by default;
 `browser.tab.select {pane?, tab}`, `browser.tab.move {pane?, tab, index}`
@@ -119,7 +122,8 @@ Restart restores IDs/order/URLs/selection lazily, not forms/JS/history.
 
 `browser.back`, `browser.forward`, `browser.reload`, `browser.stop` and
 `browser.focus_address` take optional `pane`
-(default: focused browser). Configure `browser_url` (Google by default) and
+(default: focused browser). Configure `browser_url` (`about:blank` by default,
+with a local TCP listener list, Refresh and an explicit Google search) and
 `browser_search` (`https://www.google.com/search?q={query}`) in settings.json;
 customize commands through keys or a mod. `browser_chrome` selects one global
 trusted mod (default `browser-chrome`) that owns the toolbar, native address

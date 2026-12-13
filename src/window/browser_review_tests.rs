@@ -750,3 +750,100 @@ fn browser_navigation_replacement(cx: &mut TestAppContext) {
         assert_eq!(tabs.url(), Some(url.as_str()));
     });
 }
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[test]
+fn web_links_split_and_reuse_only_the_origin_space() {
+    in_own_process("web_link_routes");
+}
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[gpui::test]
+fn web_link_routes(cx: &mut TestAppContext) {
+    if !running_alone("web_link_routes") { return; }
+    let (view, cx) = open_window(cx, "fixture", "", json!({"id":"root","type":"row","children":[]}));
+    cx.update(|_, cx| herdr_shell::open_url("https://onboarding.invalid", cx));
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some("https://onboarding.invalid"));
+    std::fs::write(crate::mods::app_dir().join("mods/fixture/link.js"),
+        "export function handleLink({ link }) { return link; }").unwrap();
+    let browser_node = |id| super::Node::block(id, super::Content::Browser {
+        url: "https://other.invalid".into(), tabs: Default::default(),
+    });
+    view.update_in(cx, |this, window, cx| {
+        this.documents.entry(String::new()).or_default().available = true;
+        this.model.add_space("s", "Source", "", super::Tab::new("tab", "", "term", "t1"));
+        this.model.add_space("other", "Other", "", super::Tab::with_pane("elsewhere", "", browser_node("unrelated")));
+        let mut click = crate::links::resolve("https://first.invalid", None, false).click(&Default::default()).unwrap();
+        click.handlers.push(("fixture".into(), json!("handled")));
+        this.handle_link("term", "t1", &click, window, cx);
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
+        assert!(this.link_errors.is_empty(), "{:?}", this.link_errors);
+        assert_eq!(this.model.tab("tab").unwrap().root.panes().len(), 1);
+        let mut click = crate::links::resolve("https://first.invalid", None, false).click(&Default::default()).unwrap();
+        click.handlers.push(("fixture".into(), json!("pass")));
+        this.handle_link("term", "t1", &click, window, cx);
+    });
+    cx.run_until_parked();
+    let browser = view.update_in(cx, |this, window, cx| {
+        let panes = this.model.tab("tab").unwrap().root.panes();
+        assert_eq!(panes.len(), 2);
+        assert_eq!(panes[0].id, "term");
+        let browser = panes[1].id.clone();
+        assert_eq!(this.model.focused_pane(), Some(browser.clone()));
+        this.model.add_tab("s", super::Tab::new("second", "", "term2", "t2"));
+        this.sync(window, cx);
+        herdr_shell::open_url("https://second.invalid", cx);
+        this.model.focus_pane("unrelated");
+        browser
+    });
+    cx.run_until_parked();
+    view.update(cx, |this, _| {
+        assert_eq!(this.model.focused_pane(), Some(browser.clone()));
+        let page = this.model.tab("tab").unwrap().root.find(&browser).unwrap();
+        let Some(super::Content::Browser { url, tabs }) = page.content() else { panic!("missing browser") };
+        assert_eq!(url, "https://second.invalid");
+        assert_eq!(tabs.items.len(), 2);
+        assert_eq!(tabs.items[0].url, "https://first.invalid");
+    });
+
+    view.update_in(cx, |this, window, cx| {
+        assert!(this.model.split_with(&browser, super::Axis::Row, browser_node("another")));
+        this.model.focus_pane(&browser);
+        this.sync(window, cx);
+        herdr_shell::open_url("https://focused.invalid", cx);
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
+        assert_eq!(this.model.focused_pane(), Some(browser.clone()));
+        this.model.toggle_zoom("another");
+        let click = crate::links::resolve("http://localhost:8000", None, false).click(&Default::default()).unwrap();
+        this.handle_link("term", "t1", &click, window, cx);
+    });
+    cx.run_until_parked();
+    let before = view.update_in(cx, |this, window, cx| {
+        assert_eq!(this.model.focused_pane().as_deref(), Some("another"));
+        let click = crate::links::resolve("https://remote.invalid", None, true).click(&Default::default()).unwrap();
+        this.handle_link("term", "remote/t1", &click, window, cx);
+        this.model.add_space("remote", "Remote", "", super::Tab::new("remote-tab", "", "remote-term", "remote/t2"));
+        this.model.space_mut("remote").unwrap().machine = Some("remote".into());
+        this.sync(window, cx);
+        herdr_shell::open_url("https://remote.invalid", cx);
+        this.model.focus_pane("term");
+        this.model.tab("tab").unwrap().root.clone()
+    });
+    cx.run_until_parked();
+    view.update(cx, |this, _| {
+        assert_eq!(this.model.tab("tab").unwrap().root, before);
+        assert_eq!(this.model.tab("remote-tab").unwrap().root.panes().len(), 1);
+    });
+    view.update_in(cx, |this, window, cx| {
+        this.sync(window, cx);
+        herdr_shell::open_url("https://stale.invalid", cx);
+        this.model = super::Model::default();
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some("https://onboarding.invalid"));
+}

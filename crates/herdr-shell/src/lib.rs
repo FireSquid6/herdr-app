@@ -135,6 +135,19 @@ use std::path::PathBuf;
 
 use gpui::App;
 
+/// Optional host route for web links, including those opened by script tasks.
+pub struct UrlOpener(pub fn(&str, &App));
+impl gpui::Global for UrlOpener {}
+
+pub fn open_url(url: &str, cx: &App) {
+    if !capability::is_openable_url(url) { return; }
+    if let Some(opener) = cx.try_global::<UrlOpener>() {
+        (opener.0)(url, cx);
+    } else {
+        cx.open_url(url);
+    }
+}
+
 /// Returns declarations for one frozen component registry without installing
 /// process-global component state.
 pub fn type_declarations(components: &FrozenComponentRegistry) -> String {

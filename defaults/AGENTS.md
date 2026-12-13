@@ -1227,7 +1227,10 @@ What's about the user, never a look:
   are treated as the system clipboard.
   Clipboard reads (`?`) are never allowed.
 - `browser_url`: the initial URL for `browser.new` when omitted (default
-  `https://www.google.com`). Optional Linux browser prototype only.
+  `about:blank`). The native Linux start page lists local TCP listeners on demand
+  using `ss` (iproute2). Refresh updates the list. Selecting a port opens HTTP;
+  some services require HTTPS or are not websites. Google search submits only
+  the query, not the listener list. Set a custom URL to skip the start page.
 - `browser_chrome`: global trusted browser mod name (default `browser-chrome`).
   Clone with `mod.clone`, edit the personal copy, then select its name here.
   This replaces the entire toolbar/address/surrounding layout for all browser
@@ -1395,7 +1398,10 @@ handler a Linux path, even if Windows opens the file. A link handler starts
 without opening a view and shares `localStorage` with views of the same mod
 with null props.
 Return `"handled"` when done or `"pass"` to try the next matching mod.
-If all pass, a local terminal uses the usual opener target. A matched file
+If all pass, Linux browser builds open local HTTP(S) links in a new inner tab
+of a browser in the source space, or split right if none exists. `cx.open_url`,
+`Link.href` and Markdown links use the same browser preference. Remote routes
+stay blocked. Other builds and non-web targets use their normal openers. A matched file
 from a remote terminal has no opener target. A handler has 30 seconds to
 answer. A load or handler error stops the click, shows a toast and appears in
 `herdr-app status`.

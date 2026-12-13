@@ -545,6 +545,8 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
 
 /// What mods ask of the window.
 pub enum Request {
+    #[cfg(all(feature = "browser", target_os = "linux"))]
+    OpenUrl { url: String, origin: links::WebOrigin },
     Run { name: String, args: Value },
     OpenOverlay { id: String, spec: Value },
     CloseOverlay { id: String },
@@ -1704,6 +1706,24 @@ fn module(inst: Instance, copy: u64) -> HostModule {
 /// The runtime's base layer, themed from settings.json.
 pub fn init(cx: &mut App) {
     herdr_shell::init(cx);
+    #[cfg(all(feature = "browser", target_os = "linux"))]
+    cx.set_global(herdr_shell::UrlOpener(|url, cx| {
+        // Capture before queuing: a different space may be active on delivery.
+        SNAPSHOT.with_borrow(|snapshot| {
+            let focused = &snapshot.focused;
+            // Only onboarding can fall back, never a queued link whose source disappeared.
+            if focused.is_null() && snapshot.spaces.as_array().is_some_and(Vec::is_empty) {
+                return cx.open_url(url);
+            }
+            let space = focused["space"].as_str().map(str::to_owned);
+            let terminal = focused["shown"].as_str().or_else(|| focused["terminal"].as_str());
+            let remote = terminal.is_some_and(|address| address.contains('/'))
+                || snapshot.spaces.as_array().into_iter().flatten()
+                    .any(|s| s["id"] == focused["space"] && !s["machine"].is_null());
+            let origin = links::WebOrigin { space, pane: focused["pane"].as_str().map(str::to_owned), remote };
+            request(Request::OpenUrl { url: url.into(), origin });
+        });
+    }));
     apply_theme(cx);
 }
 

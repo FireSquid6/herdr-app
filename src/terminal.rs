@@ -1454,10 +1454,11 @@ impl TerminalView {
 
     fn open_link(target: LinkTarget, cx: &mut Context<Self>) {
         match target {
-            LinkTarget::External(click) if !click.handlers.is_empty() => cx.emit(TerminalEvent::Link(click)),
             LinkTarget::External(click) => {
-                if let Some(target) = click.native {
-                    links::open(&target);
+                if click.handlers.is_empty() && let Some(target) = &click.native && target.browser_url().is_none() {
+                    links::open(target);
+                } else {
+                    cx.emit(TerminalEvent::Link(click));
                 }
             }
             LinkTarget::Terminal(address) => cx.emit(TerminalEvent::Peek(address)),

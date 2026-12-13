@@ -52,9 +52,9 @@ pub fn remove(pane: &str) {
 pub struct NativePage(pub WeakEntity<crate::browser::BrowserPane>);
 #[cfg(all(feature = "browser", target_os = "linux"))]
 impl Render for NativePage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.0
-            .update(cx, |view, cx| view.render_page(cx))
+            .update(cx, |view, cx| view.render_page(window, cx))
             .unwrap_or_else(|_| div().into_any_element())
     }
 }

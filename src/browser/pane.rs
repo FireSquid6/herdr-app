@@ -1,3 +1,4 @@
+mod home;
 use super::{bridge::Callbacks, surface::Geometry};
 use cef::{ImplBrowser, ImplBrowserHost, ImplFrame};
 use gpui::{prelude::*, *};
@@ -73,6 +74,7 @@ pub struct BrowserPane {
     visible: bool,
     status: super::bridge::LoadStatus,
     page_view: Entity<crate::browser_chrome::NativePage>,
+    home: Option<Entity<home::Home>>,
     chrome: Option<Entity<ShellRoot>>,
     chrome_runtime: Rc<ShellRuntime>,
     chrome_copy: u64,
@@ -155,6 +157,7 @@ impl BrowserPane {
             visible: true,
             status: super::bridge::LoadStatus::default(),
             page_view,
+            home: None,
             chrome: None,
             chrome_runtime: runtime,
             chrome_copy: 0,
@@ -196,6 +199,7 @@ impl BrowserPane {
         if self.closed { return; }
         let changed = self.tabs != tabs;
         if tabs.selected != self.tabs.selected {
+            self.home = None;
             // Revoke capabilities BEFORE swapping the native browser/callback owner.
             self.invalidate_editing();
             let was_visible = self.visible;
@@ -314,6 +318,7 @@ impl BrowserPane {
         self.invalidate_editing();
         // A completed load may still be waiting for the next UI tick.
         if let Ok(mut pending) = self.shared.navigated.lock() { pending.take(); }
+        self.home = None;
         self.url = crate::settings::browser_target(&url);
         if let Some(tab) = self.tabs.items.iter_mut().find(|t|t.id == self.tabs.selected) { tab.url = self.url.clone(); }
         self.refresh_chrome(cx);
@@ -338,6 +343,10 @@ impl BrowserPane {
         }
     }
     pub fn reload(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(home) = &self.home {
+            home.update(cx, |home, cx| home.refresh(cx));
+            return;
+        }
         self.invalidate_editing();
         self.refresh_chrome(cx);
         if let Some(b) = &self.browser {
@@ -438,7 +447,7 @@ impl BrowserPane {
         }
         if changed { self.refresh_chrome(cx); cx.notify(); }
         if self.error.is_some() { return; }
-        if self.visible && self.browser.is_none() {
+        if self.visible && self.browser.is_none() && self.url != "about:blank" {
             match super::create_page(&self.options, self.shared.clone(), &self.url) {
                 Ok(browser) => {
                     if let Some(browser) = &browser { tracing::info!(pane = %self.options.pane, tab = %self.tabs.selected, browser_id = browser.identifier(), "browser tab live page created"); }
@@ -477,6 +486,7 @@ impl BrowserPane {
         self.drain_clipboard(window, cx);
         let navigated = self.shared.navigated.lock().ok().and_then(|mut n| n.take());
         if let Some(url) = navigated {
+            self.home = None;
             self.invalidate_editing();
             self.url = url.clone();
             if let Some(tab) = self.tabs.items.iter_mut().find(|t|t.id == self.tabs.selected) { tab.url = url.clone(); }
@@ -529,8 +539,13 @@ impl BrowserPane {
     }
     /// Materialized only inside a trusted mod's BrowserPage slot. No toolbar,
     /// address editor or surrounding layout is hardcoded here.
-    pub fn render_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.closed || self.error.is_some() { return div().into_any_element(); }
+        if self.url == "about:blank" && !self.options.remote && self.visible {
+            let owner = cx.entity().downgrade();
+            let home = self.home.get_or_insert_with(|| cx.new(|cx| home::Home::new(owner, window, cx)));
+            return div().size_full().track_focus(&self.page_focus).child(home.clone()).into_any_element();
+        }
         let pre = self.surface.clone();
         let paint = self.surface.clone();
         let shared = self.shared.clone();

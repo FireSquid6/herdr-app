@@ -2569,6 +2569,12 @@ impl AppWindow {
         let handlers: Vec<_> = click.handlers.iter().map(|(id, link)| {
             (id.clone(), (self.folders.get(id).map(|f| f.dir.clone()), link.clone()))
         }).collect();
+        #[cfg(all(feature = "browser", target_os = "linux"))]
+        let origin = crate::links::WebOrigin {
+            space: space.map(|s| s.id.clone()),
+            pane: tab.map(|_| pane.to_owned()),
+            remote: address.contains('/') || space.is_some_and(|s| s.machine.is_some()),
+        };
         let native = click.native.clone();
         let id = mods::new_overlay_id();
         let task_id = id.clone();
@@ -2592,6 +2598,10 @@ impl AppWindow {
                 match result {
                     Ok(false) => {
                         if let Some(target) = native {
+                            #[cfg(all(feature = "browser", target_os = "linux"))]
+                            if let Some(url) = target.browser_url() {
+                                return this.open_web_link(url, origin, window, cx);
+                            }
                             crate::links::open(&target);
                         }
                     }
@@ -4771,6 +4781,8 @@ impl AppWindow {
 
     fn handle(&mut self, req: Request, window: &mut Window, cx: &mut Context<Self>) {
         match req {
+            #[cfg(all(feature = "browser", target_os = "linux"))]
+            Request::OpenUrl { url, origin } => self.open_web_link(&url, origin, window, cx),
             Request::Run { name, args } => self.run(&name, args, window, cx),
             Request::OpenOverlay { id, spec } => self.open_overlay(id, spec, window, cx),
             Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),

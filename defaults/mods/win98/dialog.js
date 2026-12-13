@@ -159,7 +159,7 @@ export default class Dialog {
       return cx.stop_propagation();
     }
     if (e.key === "enter" && this.kind !== "welcome") {
-      this.ok();
+      this.ok(cx);
       return cx.stop_propagation();
     }
     if (this.kind === "prompt" || this.kind === "run") {
@@ -187,7 +187,7 @@ export default class Dialog {
     this.machine = all[(all.indexOf(this.machine) + d + all.length) % all.length];
   }
 
-  ok() {
+  ok(cx) {
     const p = this.p;
     switch (this.kind) {
       case "prompt": {
@@ -202,7 +202,7 @@ export default class Dialog {
       case "confirm": {
         const b = (p.buttons ?? []).find((x) => x.default) ?? p.buttons?.[0];
         this.close();
-        perform(b?.act);
+        perform(b?.act, cx);
         return;
       }
       case "shutdown":
@@ -376,9 +376,9 @@ export default class Dialog {
         this.buttons(
           u,
           bs.map((b, i) =>
-            this.btn(u, `b${i}`, b.label, () => {
+            this.btn(u, `b${i}`, b.label, (_e, cx) => {
               this.close();
-              perform(b.act);
+              perform(b.act, cx);
             }, { default: b.default }),
           ),
         ),
@@ -725,7 +725,7 @@ export default class Dialog {
               this.sel = i;
               if (it.act) {
                 this.close();
-                perform(it.act);
+                perform(it.act, cx);
               }
               cx.notify();
             })
@@ -833,9 +833,9 @@ export default class Dialog {
                       this.sel = i;
                       cx.notify();
                     })
-                    .on_click(() => {
+                    .on_click((_e, cx) => {
                       this.close();
-                      perform(x.act);
+                      perform(x.act, cx);
                     })
                     .child(icon(u, x.icon, 32))
                     .child(div().when(i === this.sel, (el) => el.underline()).child(x.title)),
@@ -851,9 +851,9 @@ export default class Dialog {
               .child(div().text_size(u(16)).line_height(`${u(20)}px`).font_weight(700).text_color(C.navy).child(it.title))
               .child(v_flex().children(lines(it.text)))
               .child(div().flex_1())
-              .child(h_flex().justify_end().child(this.btn(u, "go", it.go, () => {
+              .child(h_flex().justify_end().child(this.btn(u, "go", it.go, (_e, cx) => {
                 this.close();
-                perform(it.act);
+                perform(it.act, cx);
               }, { default: true }))),
           ),
       )

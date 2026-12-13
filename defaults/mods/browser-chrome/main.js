@@ -5,11 +5,13 @@ import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { BrowserPage } from "herdr-browser";
 import { browserState, props, focused, theme, run, nextCommand } from "herdr";
 
+const address = url => url === "about:blank" ? "" : (url ?? "");
+
 export default class BrowserChrome extends View {
   init(_props, cx) {
     const state = (props()?.pane ? browserState(props().pane) : null);
-    this.input = InputState.new({ value: state?.url ?? "", placeholder: "Search or enter address" });
-    this.input.set_context_menu_enabled(state?.available === false);
+    this.input = InputState.new({ value: address(state?.url), placeholder: "Search or enter address" });
+    this.input.set_context_menu_enabled(state?.available === false || state?.url === "about:blank");
     this.input.on("submit", () => run("browser.navigate", { pane: props().pane, url: this.input.value() }));
     this.pressedTab = null;
     this.tabViewportWidth = 0;
@@ -26,7 +28,9 @@ export default class BrowserChrome extends View {
           this.input.focus();
           this.input.set_selected_range({ start: 0, end: this.input.value().length });
         } else if (command === "navigated") {
-          this.input.set_value((props()?.pane ? browserState(props().pane) : null)?.url ?? "");
+          const current = props()?.pane ? browserState(props().pane) : null;
+          this.input.set_context_menu_enabled(current?.available === false || current?.url === "about:blank");
+          this.input.set_value(address(current?.url));
         }
         cx.notify();
       }
@@ -112,7 +116,7 @@ export default class BrowserChrome extends View {
             })
             .when(Boolean(tab.favicon), el => el.child(image(tab.favicon).size(14).flex_none()))
             .when(tab.loading, el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().spin(900)))
-            .child(div().flex_1().min_w(0).truncate().child(tab.title || tab.url || "New tab"))
+            .child(div().flex_1().min_w(0).truncate().child(tab.url === "about:blank" ? "New tab" : (tab.title || tab.url || "New tab")))
             .child(div().id(`browser-tab-close-${tab.id}`).flex_none().cursor_pointer()
               .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.pressedTab = null; })
               .on_mouse_up("left", (_e, cx) => cx.stop_propagation())
@@ -125,7 +129,7 @@ export default class BrowserChrome extends View {
         .child(this.button("browser-reload-stop", s.loading ? "x" : "refresh", s.loading ? "Stop" : "Reload", allowed, action(s.loading ? "stop" : "reload")))
         // Shell mouse listeners attach only to plain elements, not opaque Input.
         .child(div().id("browser-address-context").flex_1().min_w(0)
-          .when(allowed, el => el.on_mouse_down("right", (_e, cx) => {
+          .when(allowed && s.url !== "about:blank", el => el.on_mouse_down("right", (_e, cx) => {
             cx.stop_propagation();
             this.input.focus();
             const range = this.input.selected_range();

@@ -76,6 +76,15 @@ pub enum Target {
     File(PathBuf),
 }
 
+impl Target {
+    pub fn browser_url(&self) -> Option<&str> {
+        if !cfg!(all(feature = "browser", target_os = "linux")) { return None; }
+        let Self::Url(url) = self else { return None };
+        let (scheme, _) = url.split_once("://")?;
+        (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")).then_some(url)
+    }
+}
+
 fn has_scheme(link: &str) -> bool {
     link.split_once(':').is_some_and(|(s, _)| {
         s.len() > 1 && s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
@@ -361,6 +370,13 @@ pub struct Click {
     /// Each mod receives the link view selected by its first matching rule.
     pub handlers: Vec<(String, Value)>,
     pub native: Option<Target>,
+}
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+pub struct WebOrigin {
+    pub space: Option<String>,
+    pub pane: Option<String>,
+    pub remote: bool,
 }
 
 impl Resolved {
@@ -984,6 +1000,18 @@ mod tests {
             };
             assert_eq!(native_target(&text[range], None), Some(expected));
         }
+    }
+
+    #[test]
+    fn web_link_opener_leaves_files_and_other_schemes_to_the_system() {
+        for url in ["https://example.org", "HTTP://localhost:8080"] {
+            let expected = cfg!(all(feature = "browser", target_os = "linux")).then_some(url);
+            assert_eq!(Target::Url(url.into()).browser_url(), expected);
+        }
+        for url in ["mailto:a@b.com", "file:///home/file", "vscode://example", "ssh://host", "https+foo://example"] {
+            assert_eq!(Target::Url(url.into()).browser_url(), None);
+        }
+        assert_eq!(Target::File("file".into()).browser_url(), None);
     }
 
     #[test]

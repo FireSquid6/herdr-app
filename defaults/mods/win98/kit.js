@@ -386,14 +386,16 @@ export function openDialog(kind, p = {}) {
 }
 
 /** Does what a menu item or icon says: { run, dialog, app, shared, url, sound }. */
-export function perform(act) {
+export function perform(act, cx) {
   if (!act) return;
   if (act.sound) sfx(act.sound);
   if (act.run) run(act.run[0], act.run[1] ?? {});
   if (act.dialog) openDialog(act.dialog.kind, act.dialog);
   if (act.app) setApp(act.app, "open");
   if (act.shared) setShared(act.shared[0], act.shared[1]);
-  if (act.url) {
+  if (/^https?:\/\//i.test(act.url)) {
+    cx.open_url(act.url);
+  } else if (act.url) {
     const mac = appWindow()?.platform === "macos";
     exec(mac ? "open" : "xdg-open", [act.url]).catch(() => {});
   }

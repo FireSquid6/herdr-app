@@ -392,7 +392,7 @@ export default class Taskbar {
         .border_color(none)
         .hover((s) => s.border_color(C.shadow))
         .tooltip(tip)
-        .on_click(() => perform(act))
+        .on_click((_e, cx) => perform(act, cx))
         .child(inner),
     );
   }
