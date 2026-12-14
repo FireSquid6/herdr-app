@@ -1,5 +1,5 @@
 //! The start page is native UI. Neither websites nor the mod VM see the socket list.
-use super::{BrowserEvent, BrowserPane};
+use super::{BrowserEvent, BrowserPane, remote::Route};
 use crate::settings::{browser, color_or_literal as color};
 use gpui::{prelude::*, *};
 use gpui_base::input::{Input, InputEvent, InputState};
@@ -71,6 +71,7 @@ fn listeners() -> Result<BTreeSet<Listener>, String> {
 
 pub(super) struct Home {
     owner: WeakEntity<BrowserPane>,
+    route: Option<Result<Route, String>>,
     input: Entity<InputState>,
     services: Option<Result<BTreeSet<Listener>, String>>,
     scan: Option<Task<()>>,
@@ -79,6 +80,7 @@ pub(super) struct Home {
 impl Home {
     pub(super) fn new(
         owner: WeakEntity<BrowserPane>,
+        route: Option<Result<Route, String>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -91,6 +93,7 @@ impl Home {
         .detach();
         let mut home = Self {
             owner,
+            route,
             input,
             services: None,
             scan: None,
@@ -104,8 +107,21 @@ impl Home {
             return;
         }
         self.services = None;
+        let route = self.route.clone();
         self.scan = Some(cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async { listeners() }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    match route {
+                        None => listeners(),
+                        Some(Err(error)) => Err(error),
+                        Some(Ok(route)) => route
+                            .listeners()
+                            .map(|text| text.lines().filter_map(listener).collect())
+                            .map_err(|error| format!("Remote browser disconnected: {error:#}")),
+                    }
+                })
+                .await;
             let _ = this.update(cx, |home, cx| {
                 home.services = Some(result);
                 cx.notify();
@@ -128,11 +144,7 @@ impl Home {
     fn open(&self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         let home = cx.entity();
         let _ = self.owner.update(cx, |pane, cx| {
-            if pane.closed
-                || !pane.visible
-                || pane.options.remote
-                || pane.home.as_ref() != Some(&home)
-            {
+            if pane.closed || !pane.visible || pane.home.as_ref() != Some(&home) {
                 return;
             }
             pane.page_focus.focus(window, cx);
@@ -198,7 +210,11 @@ impl Render for Home {
                     .justify_between()
                     .mt_3()
                     .flex_none()
-                    .child(div().text_lg().child("Localhost"))
+                    .child(div().text_lg().child(if self.route.is_some() {
+                        "Remote localhost"
+                    } else {
+                        "Localhost"
+                    }))
                     .child(
                         button("refresh")
                             .child("Refresh")
@@ -213,9 +229,17 @@ impl Render for Home {
                     .child("Listening TCP ports · Not all services speak HTTP"),
             );
         match &self.services {
-            None => page.child("Loading local services…"),
+            None => page.child(if self.route.is_some() {
+                "Loading remote services…"
+            } else {
+                "Loading local services…"
+            }),
             Some(Err(error)) => page.child(error.clone()),
-            Some(Ok(services)) if services.is_empty() => page.child("No local services found."),
+            Some(Ok(services)) if services.is_empty() => page.child(if self.route.is_some() {
+                "No remote services found."
+            } else {
+                "No local services found."
+            }),
             Some(Ok(services)) => {
                 for (index, service) in services.iter().enumerate() {
                     let target = format!("{}:{}", service.host, service.port);
@@ -266,6 +290,8 @@ mod tests {
                     tabs: Default::default(),
                     profile_root: Default::default(),
                     remote: false,
+                    remote_core: None,
+                    remote_machine: None,
                 },
                 runtime,
                 window,

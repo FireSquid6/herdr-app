@@ -267,7 +267,7 @@ for (const sort of ["priority", "grouped"]) test(`${sort}: a kept sub-agent keep
   expect(keptRender(sort, { kept: [{ address: "t3", parent: "t9" }] }).ids).toContain("ag-t3"); // its parent ended
 });
 
-test("New menu opens a browser in the selected local space and blocks remote creation", async () => {
+test("New menu targets the selected local or remote space", async () => {
   const menuSource = (await readFile(new URL("../defaults/mods/new-menu/main.js", import.meta.url), "utf8"))
     .replace(/^import .*;\n/gm, "").replace("export default class NewMenu", "class NewMenu");
   for (const machine of [null, "vps"]) {
@@ -286,7 +286,7 @@ test("New menu opens a browser in the selected local space and blocks remote cre
     const browser = find(tree);
     expect(browser).toBeDefined();
     browser.click();
-    expect(actions).toEqual(machine === null ? [["browser.new", { space: "work" }]] : []);
+    expect(actions).toEqual([["browser.new", { space: "work" }]]);
   }
 });
 

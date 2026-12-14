@@ -33,7 +33,24 @@ fn embed(base: &Path, folder: &str, name: &str, file: &str) {
     std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join(file), code).unwrap();
 }
 
+fn build_browser_codec() {
+    use std::process::Command;
+    println!("cargo:rerun-if-changed=src/browser/codec.c");
+    let output = Path::new(&std::env::var_os("OUT_DIR").unwrap()).join("herdr-video");
+    let flags = Command::new("pkg-config")
+        .args(["--cflags", "--libs", "libavcodec", "libavutil", "libswscale"])
+        .output().expect("browser video requires pkg-config");
+    assert!(flags.status.success(), "browser video requires FFmpeg development libraries: {}", String::from_utf8_lossy(&flags.stderr));
+    let status = Command::new("cc").args(["-O2", "src/browser/codec.c", "-o"]).arg(&output)
+        .args(std::str::from_utf8(&flags.stdout).unwrap().split_whitespace()).status().unwrap();
+    assert!(status.success(), "building browser video helper failed");
+    println!("cargo:rustc-env=HERDR_CODEC_BIN={}", output.display());
+}
+
 fn main() {
+    if std::env::var_os("CARGO_FEATURE_BROWSER").is_some() && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        build_browser_codec();
+    }
     let base = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     embed(&base, "defaults/mods", "DEFAULT_MODS", "default_mods.rs");
     embed(&base, "defaults/icons", "DEFAULT_ICONS", "default_icons.rs");

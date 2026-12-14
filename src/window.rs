@@ -2530,6 +2530,12 @@ impl AppWindow {
                     _ => format!("{name} is {state}"),
                 }));
                 let slot = self.documents.entry(name.to_owned()).or_default();
+                #[cfg(all(feature = "browser", target_os = "linux"))]
+                {
+                    let peer = machine["id"].as_str().filter(|id| !id.is_empty() && machine["network"] == true).map(str::to_owned);
+                    changed |= slot.browser_peer != peer;
+                    slot.browser_peer = peer;
+                }
                 slot.connection(state == "connected", machine["since_ms"].as_u64(), reason);
                 slot.legacy_child_lifetime = crate::hc::legacy_child_lifetime(&machine["version"]);
             }

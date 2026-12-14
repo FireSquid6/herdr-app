@@ -392,10 +392,10 @@ an existing tab or replace a page. Menus always pass the clicked pane's ID, even
 if another pane has focus. Terminal uses `pane.split {direction, pane}`; Browser
 uses `browser.new {place: "right" | "down", pane}`. New panes receive focus and
 clear pane zoom; normal divider resizing, zoom and close still apply. On a remote
-space Browser is marked `remote blocked` and cannot be selected; Terminal still
+space Browser is marked `Remote` and requires a paired Herdr Network peer; Terminal still
 starts on that machine. Without browser support, choosing Browser reports
 `Browser unavailable` through the normal command error notification; Terminal
-remains usable. The host also rejects direct remote browser commands.
+remains usable. A remote browser never falls back to local networking.
 
 All four actions can be bound separately without editing the menu. Merge only
 wanted bindings into your own `keys.json`; no default shortcuts are changed:
@@ -900,7 +900,8 @@ The main ones:
   save IDs, order, selected tab and URLs, not live JS/forms/history. On restart,
   only selected tabs of visible panes load; other tabs load when selected.
   URL-only browser panes migrate without losing URLs or surrounding layout.
-  All tabs/panes in a workspace share its profile, isolated from other workspaces.
+  Local tabs/panes in a workspace share its profile, isolated from other workspaces.
+  Remote tabs use separate temporary profiles on the paired machine.
   `browser.navigate {url, pane?}` accepts an HTTP(S) address or search terms;
   `browser.back {pane?}`, `browser.forward {pane?}`, `browser.reload {pane?}`,
   `browser.stop {pane?}`, `browser.focus_address {pane?}` target the focused
@@ -956,8 +957,9 @@ The main ones:
   Address menus retain the exact editor focus and UTF-16 selection; a changed
   address value/selection dismisses the menu rather than editing a stale range.
   Browser panes use normal pane focus, split, swap, zoom and close, and cannot
-  move across spaces. Remote creation fails closed; restored remote panes show
-  a blocked placeholder, never direct local networking. SSH browser routing is
+  move across spaces. Paired remote panes stream H.264 from CEF on the remote
+  machine. Localhost discovery also runs there. No remote page clipboard,
+  shared cookies or local network fallback. SSH-only browser routing is
   not implemented. Builds without browser support preserve saved panes and show
   an explanatory placeholder; new native pages/navigation report unavailable, but restored tab selection, reordering and closing remain available.
   Legacy content `{ "url": "https://example.com" }` remains readable. Tabbed
@@ -1400,8 +1402,8 @@ with null props.
 Return `"handled"` when done or `"pass"` to try the next matching mod.
 If all pass, Linux browser builds open local HTTP(S) links in a new inner tab
 of a browser in the source space, or split right if none exists. `cx.open_url`,
-`Link.href` and Markdown links use the same browser preference. Remote routes
-stay blocked. Other builds and non-web targets use their normal openers. A matched file
+`Link.href` and Markdown links use the same browser preference. Paired remote
+spaces use their own browser worker. Other builds and non-web targets use their normal openers. A matched file
 from a remote terminal has no opener target. A handler has 30 seconds to
 answer. A load or handler error stops the click, shows a toast and appears in
 `herdr-app status`.

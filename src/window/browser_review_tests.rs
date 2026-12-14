@@ -595,7 +595,7 @@ fn browser_profile_documents(cx: &mut TestAppContext) {
         assert_eq!(std::fs::read_to_string(&owner).unwrap(), "second");
         this.documents_updated(None, vec![(String::new(), Outcome::Read(Default::default(), 3))], window, cx);
         assert!(!this.browsers.contains_key("page"));
-        assert!(this.browsers.contains_key("box/page"));
+        assert!(!this.browsers.contains_key("box/page"), "the old core must not retain a remote stream");
     });
 }
 
@@ -840,6 +840,20 @@ fn web_link_routes(cx: &mut TestAppContext) {
         assert_eq!(this.model.tab("remote-tab").unwrap().root.panes().len(), 1);
     });
     view.update_in(cx, |this, window, cx| {
+        let slot = this.documents.entry("remote".into()).or_default();
+        slot.available = true;
+        slot.browser_peer = Some("paired-id".into());
+        let click = crate::links::resolve("http://localhost:8000", None, true).click(&Default::default()).unwrap();
+        this.handle_link("remote-term", "remote/t2", &click, window, cx);
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
+        let panes = this.model.tab("remote-tab").unwrap().root.panes();
+        assert_eq!(panes.len(), 2);
+        assert!(panes[1].id.starts_with("remote/"));
+        assert!(matches!(panes[1].content(), Some(super::Content::Browser { url, .. }) if url == "http://localhost:8000"));
+        assert_eq!(this.model.tab("tab").unwrap().root, before);
+        this.model.focus_pane("term");
         this.sync(window, cx);
         herdr_shell::open_url("https://stale.invalid", cx);
         this.model = super::Model::default();

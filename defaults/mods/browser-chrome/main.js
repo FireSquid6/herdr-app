@@ -11,7 +11,7 @@ export default class BrowserChrome extends View {
   init(_props, cx) {
     const state = (props()?.pane ? browserState(props().pane) : null);
     this.input = InputState.new({ value: address(state?.url), placeholder: "Search or enter address" });
-    this.input.set_context_menu_enabled(state?.available === false || state?.url === "about:blank");
+    this.input.set_context_menu_enabled(state?.available === false || state?.remote === true || state?.url === "about:blank");
     this.input.on("submit", () => run("browser.navigate", { pane: props().pane, url: this.input.value() }));
     this.pressedTab = null;
     this.tabViewportWidth = 0;
@@ -29,7 +29,7 @@ export default class BrowserChrome extends View {
           this.input.set_selected_range({ start: 0, end: this.input.value().length });
         } else if (command === "navigated") {
           const current = props()?.pane ? browserState(props().pane) : null;
-          this.input.set_context_menu_enabled(current?.available === false || current?.url === "about:blank");
+          this.input.set_context_menu_enabled(current?.available === false || current?.remote === true || current?.url === "about:blank");
           this.input.set_value(address(current?.url));
         }
         cx.notify();
@@ -88,7 +88,7 @@ export default class BrowserChrome extends View {
     const s = (props()?.pane ? browserState(props().pane) : null);
     if (!s) return div().child("Browser page unavailable");
     const action = name => () => run(`browser.${name}`, { pane: s.pane });
-    const allowed = s.available !== false && !s.remote && !s.closed;
+    const allowed = s.available !== false && !s.closed;
     const count = s.tabs?.length ?? 0;
     // The scrollbar's native content wrapper is auto-width/nonshrinking.
     // Give its tabs explicit widths based on the *outer* measured viewport,
@@ -129,7 +129,7 @@ export default class BrowserChrome extends View {
         .child(this.button("browser-reload-stop", s.loading ? "x" : "refresh", s.loading ? "Stop" : "Reload", allowed, action(s.loading ? "stop" : "reload")))
         // Shell mouse listeners attach only to plain elements, not opaque Input.
         .child(div().id("browser-address-context").flex_1().min_w(0)
-          .when(allowed && s.url !== "about:blank", el => el.on_mouse_down("right", (_e, cx) => {
+          .when(allowed && !s.remote && s.url !== "about:blank", el => el.on_mouse_down("right", (_e, cx) => {
             cx.stop_propagation();
             this.input.focus();
             const range = this.input.selected_range();
@@ -142,7 +142,7 @@ export default class BrowserChrome extends View {
           () => run("pane.menu", { pane: s.pane })))
         .when(s.loading, el => el.child(svg("mods/workspace-chrome/spinner.svg").size(14).flex_none().text_color(t.accent).spin(900).tooltip("Loading…"))))
       .child(div().flex_none().px(10).py(4).text_size(11).text_color(t.dim)
-        .child(`Workspace: ${s.workspace} · ${s.remote ? "Remote route blocked" : "Local networking · localhost is this computer"}`))
+        .child(`Workspace: ${s.workspace} · ${s.remote ? `Remote networking · localhost is ${s.remote_machine || "the remote machine"}` : "Local networking · localhost is this computer"}`))
       .when(Boolean(s.error), el => el.child(div().p(12).text_size(13).child(s.error)))
       .when(Boolean(s.clipboard_error), el => el.child(div().id("browser-clipboard-error").px(10).py(4)
         .text_size(11).text_color(t.muted).child(`Clipboard: ${s.clipboard_error}`)))

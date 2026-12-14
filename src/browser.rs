@@ -3,11 +3,13 @@
 mod arguments;
 mod bridge;
 mod clipboard_shuttle;
+pub(crate) mod codec;
 mod context_menu;
 mod favicon;
 mod pane;
 mod policy;
 mod surface;
+pub(crate) mod worker;
 use cef::{ImplBrowser, ImplBrowserHost, ImplRequestContext};
 pub use pane::{BrowserEvent, BrowserOptions, BrowserPane};
 pub use policy::profile_path;
@@ -148,19 +150,24 @@ pub struct Runtime {
 /// page, never for an exclusively remote/no-pane session. Once started, CEF has
 /// process-global services: this is not a full per-workspace engine-egress audit.
 pub fn initialize() -> anyhow::Result<Runtime> {
-    safe_environment()?;
     anyhow::ensure!(
         std::env::var_os("WAYLAND_DISPLAY").is_some()
             || std::env::var_os("WAYLAND_SOCKET").is_some(),
         "browser requires native Wayland"
     );
+    let root = std::env::var_os("HERDR_BROWSER_PROFILE_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::mods::app_dir().join("browser-profiles"));
+    initialize_at(root)
+}
+
+// OSR uses headless Ozone. Only the GPUI desktop above needs a Wayland display.
+fn initialize_at(root: PathBuf) -> anyhow::Result<Runtime> {
+    safe_environment()?;
     anyhow::ensure!(
         !REGISTERED.swap(true, Ordering::AcqRel),
         "browser runtime may be registered only once per process"
     );
-    let root = std::env::var_os("HERDR_BROWSER_PROFILE_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| crate::mods::app_dir().join("browser-profiles"));
     std::fs::create_dir_all(&root)?;
     let root = root.canonicalize()?;
     let resources = std::env::var_os("HERDR_BROWSER_RUNTIME")
@@ -246,8 +253,8 @@ impl State {
     }
 }
 
-fn pump() {
-    let ready = STATE.with_borrow_mut(|state| {
+fn pump_engine() -> bool {
+    STATE.with_borrow_mut(|state| {
         if let Some(state) = state {
             if !state.engine_initialized {
                 return false;
@@ -278,10 +285,13 @@ fn pump() {
             }
             state.ready.ready.load(Ordering::Acquire)
         } else { false }
-    });
+    })
+}
+
+fn pump() {
     // The helper must not initialize CEF in a remote/no-page session. Its CEF
     // callbacks touch mailboxes only; advance outside the runtime state borrow.
-    if ready {
+    if pump_engine() {
         CLIPBOARD.with_borrow_mut(|state| {
             if !state.attempted && !state.shutting_down {
                 state.attempted = true;

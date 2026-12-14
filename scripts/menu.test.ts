@@ -83,7 +83,7 @@ for (const source of ["terminal", "browser"]) {
   }
 }
 
-test("remote browser choice is visibly blocked but terminal split still works", () => {
+test("remote browser split targets the source rather than the active local space", () => {
   for (const source of ["terminal", "browser"]) {
     for (const direction of ["right", "down"]) {
       events.length = 0;
@@ -93,11 +93,9 @@ test("remote browser choice is visibly blocked but terminal split still works", 
       spaceList.unshift({ id: "local", active: true, machine: null, tabs: [{ id: "other" }] });
       const view = menu();
       click(view, `Split ${direction}`);
-      expect(text(row(view.render(cx), "Browser"))).toContain("remote blocked");
+      expect(text(row(view.render(cx), "Browser"))).toContain("Remote");
       click(view, "Browser");
-      expect(events).toEqual([]);
-      click(view, "Terminal");
-      expect(events.at(-1)).toEqual(["run", "pane.split", { direction, pane: "target" }]);
+      expect(events.at(-1)).toEqual(["run", "browser.new", { place: direction, pane: "target" }]);
       spaceList.shift();
     }
   }

@@ -72,7 +72,7 @@ Move a browser tab to a zero-based index within its pane.
 
 ## `browser.new`
 
-Open a browser pane (Linux browser feature only): place tab (default), right or down. URL defaults to browser_url; remote spaces are blocked.
+Open a browser pane (Linux browser feature only): place tab (default), right or down. URL defaults to browser_url; remote spaces require a paired Herdr Network browser worker.
 
 | Argument | Required |
 |---|---|

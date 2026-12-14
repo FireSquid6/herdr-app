@@ -100,7 +100,7 @@ herdr-app do pane.swap '{"pane":"p12","target":"p14"}'
 
 Browser prototype (optional Linux `browser` build, native Wayland only):
 `browser.new {url?, place?: "tab" | "right" | "down", space?, pane?}` opens a
-browser pane in an existing local space. `browser.navigate {url, pane?}` accepts
+browser pane in a local or paired Herdr Network space. `browser.navigate {url, pane?}` accepts
 an HTTP(S) address or search terms.
 Ctrl-clicked terminal HTTP(S) links default to a new browser tab in the source
 space, or split right if it has no browser. Explicit terminal link handlers run
@@ -178,8 +178,10 @@ live; removing or retargeting a pane discards its session. Profiles are keyed by
 full space ID. Changed machine or unknown profile ownership requires in-pane
 approval before reuse (including localhost cookies); Cancel leaves data intact
 and pages blocked. Commands cannot approve reuse. Cross-space moves are
-blocked. Remote spaces are blocked, never silently routed through local networking;
-SSH browser routing is not implemented. Disabled/other-OS builds preserve panes
+blocked. In paired Herdr Network spaces, the remote core starts a sandboxed
+CEF worker per page. The app displays H.264 frames; networking and listener
+discovery run on that machine. Remote sessions have temporary profiles and
+no page clipboard or local fallback. SSH-only browser routing is not implemented. Disabled/other-OS builds preserve panes
 with an explanatory placeholder. Restored tab inspection/selection/reordering/closing
 remain available; new native pages and page navigation report unavailable.
 
@@ -196,8 +198,8 @@ herdr-app do browser.new --place right --pane p12
 
 Both are independently bindable (`pane.split:right` / `pane.split:down`, or typed
 `browser.new` args with `place: "right"` / `"down"`). `browser.new:right` is not a
-split binding: its shorthand argument is URL. Remote browser choices are visibly
-blocked; browser-free builds report unavailable without disabling Terminal.
+split binding: its shorthand argument is URL. Remote browser choices are labeled
+Remote; browser-free builds report unavailable without disabling Terminal.
 The default chrome retains Pane menu on restored browser placeholders for terminal split, zoom and close.
 Both entry points respect the layout's `terminal_menu` override and its overlay
 dimensions. Browser menu targets have `pane` but no `terminal`; personal menus

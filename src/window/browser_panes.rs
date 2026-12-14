@@ -8,6 +8,7 @@ use crate::browser::{BrowserEvent, BrowserOptions, BrowserPane};
 pub(super) struct BrowserSlot {
     workspace: String,
     machine: Option<String>,
+    peer: Option<String>,
     url: String,
     pub view: Entity<BrowserPane>,
     _events: Subscription,
@@ -61,8 +62,8 @@ impl AppWindow {
     fn web_link_command(&self, url: &str, origin: crate::links::WebOrigin) -> Result<(&'static str, Value), String> {
         let space = origin.space.as_deref().and_then(|id| self.model.space(id))
             .ok_or("No source space for browser link")?;
-        if origin.remote || space.machine.is_some() {
-            return Err("Remote browser route unavailable: direct networking is blocked".into());
+        if origin.remote != space.machine.is_some() {
+            return Err("Browser link source changed machines".into());
         }
         let active = space.active_tab().ok_or("No tab for browser link")?;
         let source = origin.pane.or_else(|| active.focused_pane())
@@ -80,11 +81,25 @@ impl AppWindow {
         }
     }
 
+    #[cfg(all(feature = "browser", target_os = "linux"))]
+    fn browser_peer(&self, machine: Option<&str>) -> Option<String> {
+        self.documents.get(machine?)?.browser_peer.clone()
+    }
+
+    #[cfg(all(feature = "browser", target_os = "linux"))]
+    fn require_browser_route(&self, machine: Option<&str>) -> Result<(), String> {
+        if machine.is_some() && self.browser_peer(machine).is_none() {
+            return Err("Remote browser route unavailable: direct networking is blocked. Pair this machine through Herdr Network.".into());
+        }
+        self.require_document(machine)
+    }
+
     pub(super) fn discard_stale_browsers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(all(feature = "browser", target_os = "linux"))]
         {
             let gone = self.browsers.iter().filter(|(pane, slot)| {
-                !slot.belongs_to(&self.model, pane) || (slot.machine.is_none() && self.remote_profile(&slot.workspace))
+                !slot.belongs_to(&self.model, pane) || slot.peer != self.browser_peer(slot.machine.as_deref())
+                    || (slot.machine.is_none() && self.remote_profile(&slot.workspace))
             }).map(|(pane, _)| pane.clone()).collect();
             self.close_browsers(gone, window, cx);
             self.browser_profiles.retain(|id, _| self.model.space(id).is_some());
@@ -132,9 +147,10 @@ impl AppWindow {
     #[cfg(all(feature = "browser", target_os = "linux"))]
     pub(super) fn browser_core_changing(&mut self, core: &Core, window: &mut Window, cx: &mut Context<Self>) {
         let next = browser_profiles::core_id(core);
-        if !next.is_empty() && next == browser_profiles::core_id(&self.core) { return; }
-        let local = self.browsers.iter().filter(|(_, slot)| slot.machine.is_none()).map(|(pane, _)| pane.clone()).collect();
-        self.close_browsers(local, window, cx);
+        let same = !next.is_empty() && next == browser_profiles::core_id(&self.core);
+        let stale = self.browsers.iter().filter(|(_, slot)| !same || slot.machine.is_some()).map(|(pane, _)| pane.clone()).collect();
+        self.close_browsers(stale, window, cx);
+        if same { return; }
         self.browser_profiles.clear();
     }
 
@@ -182,7 +198,12 @@ impl AppWindow {
                     slot.url = url.clone();
                     continue;
                 }
-                let options = BrowserOptions { workspace: workspace.clone(), pane: pane.clone(), url: url.clone(), tabs, profile_root: mods::app_dir().join("browser-profiles"), remote: machine.is_some() };
+                let peer = self.browser_peer(machine.as_deref());
+                let options = BrowserOptions {
+                    workspace: workspace.clone(), pane: pane.clone(), url: url.clone(), tabs,
+                    profile_root: mods::app_dir().join("browser-profiles"), remote: machine.is_some(),
+                    remote_machine: peer.clone(), remote_core: peer.as_ref().map(|_| self.core.clone()),
+                };
                 let Some(runtime) = self.runtime.clone() else { continue };
                 if machine.is_none() && !self.local_browser_allowed(&workspace) { continue; }
                 let view = cx.new(|cx| BrowserPane::new(options, runtime, window, cx));
@@ -218,7 +239,7 @@ impl AppWindow {
                     && !self.overlays.iter().any(|o| o.kind.modal_keys()) {
                     view.read(cx).focus_handle(cx).focus(window, cx);
                 }
-                self.browsers.insert(pane, BrowserSlot { workspace, machine, url, view, _events: events });
+                self.browsers.insert(pane, BrowserSlot { workspace, machine, peer, url, view, _events: events });
             }
         }
         #[cfg(not(all(feature = "browser", target_os = "linux")))]
@@ -301,7 +322,8 @@ impl AppWindow {
         let pane = Self::owned(args, "pane").or_else(|| self.model.focused_pane()).ok_or("no browser pane focused")?;
         let (space, owner_tab) = pane_owner(&self.model, &pane)?;
         if name == "browser.tab.new" {
-            if space.machine.is_some() { return Err("Remote browser route unavailable: direct networking is blocked".into()); }
+            #[cfg(all(feature = "browser", target_os = "linux"))]
+            self.require_browser_route(space.machine.as_deref())?;
             #[cfg(not(all(feature = "browser", target_os = "linux")))]
             return Err("Browser unavailable: new pages require the optional Linux browser build and runtime".into());
         }
@@ -405,13 +427,12 @@ impl AppWindow {
                 }.ok_or("no space yet: make one first (space.new)")?;
                 let owner = self.model.space(&space).ok_or_else(|| format!("no space {space:?}"))?;
                 if self.model.spaces.iter().filter(|s| s.id == space).count() != 1 { return Err("ambiguous browser workspace".into()); }
-                // Remote browser creation is rejected; restored remote documents render a blocked view.
-                if owner.machine.is_some() { return Err("Remote browser route unavailable: direct networking is blocked".into()); }
-                self.require_document(None)?;
-                let pane = self.model.fresh_id("p");
+                let machine = owner.machine.clone();
+                self.require_browser_route(machine.as_deref())?;
+                let pane = self.model.fresh_id_on("p", machine.as_deref());
                 let node = Node::block(pane.clone(), Content::Browser { url, tabs: Default::default() });
                 if place == "tab" {
-                    let tab = self.model.fresh_id("tb");
+                    let tab = self.model.fresh_id_on("tb", machine.as_deref());
                     self.model.add_tab(&space, Tab::with_pane(&tab, "Browser", node));
                     self.model.active = Some(space.clone());
                     return Ok(json!({"space":space,"tab":tab,"pane":pane}));
@@ -425,7 +446,7 @@ impl AppWindow {
                 return Err("Clipboard/menu owner is no longer the focused pane".into());
             }
             let (space, owner_tab) = pane_owner(&self.model, &pane)?;
-            if space.machine.is_some() { return Err("Remote browser route unavailable: direct networking is blocked".into()); }
+            if space.machine.is_some() { self.require_browser_route(space.machine.as_deref())?; }
             // sync() alone does not render. Queued select/new + page actions
             // must never reach the formerly selected native browser/frame.
             let tab = owner_tab.id.clone();

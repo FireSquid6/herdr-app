@@ -96,7 +96,7 @@ export default class NewMenu extends View {
         startAgent(agent);
       })
       .child(this.row("terminal", svg("icons/shell.svg").size(14), "Terminal", () => run("tab.new", { space: space?.id }), shortcut("tab.new")))
-      .child(this.row("browser", div().w(14).child("◎"), "Browser", () => run("browser.new", { space: space?.id }), space?.machine ? "remote blocked" : shortcut("browser.new"), Boolean(space) && !space.machine))
+      .child(this.row("browser", div().w(14).child("◎"), "Browser", () => run("browser.new", { space: space?.id }), space?.machine ? "Remote" : shortcut("browser.new"), Boolean(space)))
       .child(div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Start an agent"))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
         .children(choices.map((a, i) => this.row(a.key, a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), a.name,

@@ -1,4 +1,5 @@
 mod home;
+mod remote;
 use super::{bridge::Callbacks, surface::Geometry};
 use cef::{ImplBrowser, ImplBrowserHost, ImplFrame};
 use gpui::{prelude::*, *};
@@ -18,6 +19,8 @@ pub struct BrowserOptions {
     pub tabs: crate::browser_tabs::BrowserTabs,
     pub profile_root: PathBuf,
     pub remote: bool,
+    pub remote_machine: Option<String>,
+    pub remote_core: Option<Arc<crate::hc::Core>>,
 }
 pub enum BrowserEvent {
     Navigated { tab: String, url: String },
@@ -33,6 +36,7 @@ struct InactivePage {
     surface: Rc<RefCell<Surface>>,
     shared: Arc<Callbacks>,
     browser: Option<cef::Browser>,
+    viewer: Option<remote::Viewer>,
     status: super::bridge::LoadStatus,
     geometry: Geometry,
     url: String,
@@ -68,6 +72,7 @@ pub struct BrowserPane {
     surface: Rc<RefCell<Surface>>,
     shared: Arc<Callbacks>,
     browser: Option<cef::Browser>,
+    viewer: Option<remote::Viewer>,
     focus: FocusHandle,
     page_focus: FocusHandle,
     closed: bool,
@@ -140,7 +145,6 @@ impl BrowserPane {
             }
         })
         .detach();
-        let error = (!super::policy::local_allowed(options.remote)).then(|| "Remote browser route unavailable. Move this pane to a local workspace; direct remote networking is blocked until a verified route is configured.".into());
         let owner = cx.entity().downgrade();
         let page_view = cx.new(|_| crate::browser_chrome::NativePage(owner));
         let view = Self {
@@ -151,6 +155,7 @@ impl BrowserPane {
             surface: Rc::new(RefCell::new(Surface::default())),
             shared: Arc::new(Callbacks::default()),
             browser: None,
+            viewer: None,
             focus,
             page_focus,
             closed: false,
@@ -163,7 +168,7 @@ impl BrowserPane {
             chrome_copy: 0,
             geometry: Geometry::default(),
             url,
-            error,
+            error: None,
             clipboard: None,
             clipboard_ready: false,
             clipboard_busy: false,
@@ -207,15 +212,16 @@ impl BrowserPane {
             let next = self.inactive.remove(&tabs.selected).unwrap_or_else(|| InactivePage {
                 uploads: 0,
                 surface: Rc::new(RefCell::new(Surface::default())),
-                shared: Arc::new(Callbacks::default()), browser: None,
+                shared: Arc::new(Callbacks::default()), browser: None, viewer: None,
                 status: Default::default(), geometry: Default::default(),
                 url: tabs.url().unwrap_or(url).into(),
-                error: if self.options.remote { self.error.clone() } else { None },
+                error: None,
             });
             let old = InactivePage {
                 uploads: std::mem::replace(&mut self.uploads, next.uploads),
                 surface: std::mem::replace(&mut self.surface, next.surface),
                 shared: std::mem::replace(&mut self.shared, next.shared),
+                viewer: std::mem::replace(&mut self.viewer, next.viewer),
                 browser: std::mem::replace(&mut self.browser, next.browser),
                 status: std::mem::replace(&mut self.status, next.status),
                 geometry: std::mem::replace(&mut self.geometry, next.geometry),
@@ -285,6 +291,8 @@ impl BrowserPane {
             return;
         }
         self.closed = true;
+        self.viewer = None;
+        self.home = None;
         self.invalidate_editing();
         for (_, page) in self.inactive.drain() {
             Self::close_inactive(page);
@@ -308,11 +316,11 @@ impl BrowserPane {
         self.url.clone()
     }
     pub fn owns_navigation(&self, tab: &str, url: &str) -> bool {
-        !self.closed && !self.options.remote
+        !self.closed
             && self.tabs.items.iter().any(|item| item.id == tab && item.url == url)
     }
     pub fn navigate(&mut self, url: String, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.closed || self.options.remote {
+        if self.closed {
             return;
         }
         self.invalidate_editing();
@@ -320,6 +328,17 @@ impl BrowserPane {
         if let Ok(mut pending) = self.shared.navigated.lock() { pending.take(); }
         self.home = None;
         self.url = crate::settings::browser_target(&url);
+        if self.options.remote {
+            self.error = None;
+            if self.url == "about:blank" {
+                self.viewer = None;
+                self.status = Default::default();
+            } else if let Some(viewer) = &mut self.viewer {
+                viewer.event(serde_json::json!({"type":"navigate", "url":self.url}));
+                self.status.loading = true;
+            }
+            self.page_view.update(cx, |_, cx| cx.notify());
+        }
         if let Some(tab) = self.tabs.items.iter_mut().find(|t|t.id == self.tabs.selected) { tab.url = self.url.clone(); }
         self.refresh_chrome(cx);
         crate::mods::deliver_command_to(self.chrome_copy, "navigated");
@@ -331,6 +350,7 @@ impl BrowserPane {
     pub fn back(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.invalidate_editing();
         self.refresh_chrome(cx);
+        self.remote_command("back");
         if let Some(b) = &self.browser {
             b.go_back();
         }
@@ -338,22 +358,28 @@ impl BrowserPane {
     pub fn forward(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.invalidate_editing();
         self.refresh_chrome(cx);
+        self.remote_command("forward");
         if let Some(b) = &self.browser {
             b.go_forward();
         }
     }
     pub fn reload(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.options.remote && self.error.take().is_some() {
+            self.page_view.update(cx, |_, cx| cx.notify());
+        }
         if let Some(home) = &self.home {
             home.update(cx, |home, cx| home.refresh(cx));
             return;
         }
         self.invalidate_editing();
         self.refresh_chrome(cx);
+        self.remote_command("reload");
         if let Some(b) = &self.browser {
             b.reload();
         }
     }
     pub fn stop(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.remote_command("stop");
         if let Some(b) = &self.browser {
             b.stop_load();
         }
@@ -378,14 +404,14 @@ impl BrowserPane {
             "tabs": self.tabs.items.iter().map(|tab| {
                 let status = if tab.id == self.tabs.selected { Some(&self.status) } else { self.inactive.get(&tab.id).map(|p| &p.status) };
                 serde_json::json!({"id":tab.id,"url":tab.url,"title":status.map(|s|s.title.as_str()).filter(|s|!s.is_empty()).unwrap_or(&tab.url),"loading":status.is_some_and(|s|s.loading),"favicon":status.and_then(|s|s.favicon.asset.as_ref()),
-                    "loaded":if tab.id == self.tabs.selected { self.browser.is_some() } else { self.inactive.get(&tab.id).is_some_and(|p|p.browser.is_some()) },
+                    "loaded":if tab.id == self.tabs.selected { self.browser.is_some() || self.viewer.is_some() } else { self.inactive.get(&tab.id).is_some_and(|p|p.browser.is_some() || p.viewer.is_some()) },
                     "visible":tab.id == self.tabs.selected && self.visible,
                     "browser_id":if tab.id == self.tabs.selected { self.browser.as_ref().map(|b|b.identifier()) } else { self.inactive.get(&tab.id).and_then(|p|p.browser.as_ref()).map(|b|b.identifier()) },
                     "frame_copies":if tab.id == self.tabs.selected { self.shared.mailbox.counts().0 } else { self.inactive.get(&tab.id).map_or(0, |p|p.shared.mailbox.counts().0) },
                     "frame_uploads":if tab.id == self.tabs.selected { self.uploads } else { self.inactive.get(&tab.id).map_or(0,|p|p.uploads) }})
             }).collect::<Vec<_>>(),
             "can_back": self.status.can_back, "can_forward": self.status.can_forward,
-            "remote": self.options.remote, "closed": self.closed, "available": true,
+            "remote": self.options.remote, "remote_machine": self.options.workspace.split_once('/').filter(|_| self.options.remote).map(|(machine, _)| machine), "closed": self.closed, "available": true,
             "error": self.error.as_ref().or(self.status.error.as_ref()),
             "owner": self.browser.as_ref().map(|browser| browser.identifier().to_string()),
             "can_open_link_in_tab": self.can_open_link_in_tab,
@@ -432,6 +458,10 @@ impl BrowserPane {
     }
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closed { return; }
+        if self.options.remote {
+            self.remote_tick(window, cx);
+            return;
+        }
         let mut changed = false;
         for (id, page) in &mut self.inactive {
             if let Some(url) = page.shared.navigated.lock().ok().and_then(|mut n| n.take()) {
@@ -505,21 +535,20 @@ impl BrowserPane {
         while self.shared.mailbox.wake.try_recv().is_ok() {}
         if let Some(frame) = self.shared.mailbox.take() {
             if self.visible && geometry.accepts(frame.width, frame.height) {
-                if let Some(buffer) =
-                    image::RgbaImage::from_raw(frame.width, frame.height, frame.bgra)
-                {
-                    let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
-                        buffer
-                    )]));
-                    if let Some(old) = self.surface.borrow_mut().image.replace(image) {
-                        let _ = window.drop_image(old);
-                    }
-                    self.uploads += 1;
-                    self.page_view.update(cx, |_, cx| cx.notify());
-                }
+                self.upload(frame.width, frame.height, frame.bgra, window, cx);
             }
         }
         self.publish_chrome();
+    }
+    fn upload(&mut self, width: u32, height: u32, bgra: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(buffer) = image::RgbaImage::from_raw(width, height, bgra) {
+            let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)]));
+            if let Some(old) = self.surface.borrow_mut().image.replace(image) {
+                let _ = window.drop_image(old);
+            }
+            self.uploads += 1;
+            self.page_view.update(cx, |_, cx| cx.notify());
+        }
     }
     fn mouse(&self, point: Point<Pixels>, modifiers: u32) -> cef::MouseEvent {
         let origin = self.surface.borrow().bounds.origin;
@@ -541,9 +570,10 @@ impl BrowserPane {
     /// address editor or surrounding layout is hardcoded here.
     pub fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.closed || self.error.is_some() { return div().into_any_element(); }
-        if self.url == "about:blank" && !self.options.remote && self.visible {
+        if self.url == "about:blank" && self.visible {
+            let route = self.options.remote.then(|| remote::Route::new(&self.options).map_err(|e| e.to_string()));
             let owner = cx.entity().downgrade();
-            let home = self.home.get_or_insert_with(|| cx.new(|cx| home::Home::new(owner, window, cx)));
+            let home = self.home.get_or_insert_with(|| cx.new(|cx| home::Home::new(owner, route, window, cx)));
             return div().size_full().track_focus(&self.page_focus).child(home.clone()).into_any_element();
         }
         let pre = self.surface.clone();
@@ -558,6 +588,7 @@ impl BrowserPane {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.remote_pointer("down", event.position, pointer_modifiers(&event.modifiers, Some(event.button)), Some(event.button), None);
                     if this.abandon_clipboard() { this.refresh_chrome(cx); }
                     this.dismiss_context(cx);
                     this.page_focus.focus(window, cx);
@@ -572,7 +603,16 @@ impl BrowserPane {
                     }
                 }),
             )
+            .when(self.options.remote, |el| el
+                .on_mouse_down(MouseButton::Middle, cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.page_focus.focus(window, cx);
+                    this.remote_pointer("down", event.position, pointer_modifiers(&event.modifiers, Some(event.button)), Some(event.button), None);
+                }))
+                .on_mouse_up(MouseButton::Middle, cx.listener(|this, event: &MouseUpEvent, _, _| {
+                    this.remote_pointer("up", event.position, pointer_modifiers(&event.modifiers, None), Some(event.button), None);
+                })))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                this.remote_pointer("down", event.position, pointer_modifiers(&event.modifiers, Some(event.button)), Some(event.button), None);
                 if this.abandon_clipboard() { this.refresh_chrome(cx); }
                 this.dismiss_context(cx);
                 this.page_focus.focus(window, cx);
@@ -583,6 +623,7 @@ impl BrowserPane {
                 }
             }))
             .on_mouse_up(MouseButton::Right, cx.listener(|this, event: &MouseUpEvent, _, _| {
+                this.remote_pointer("up", event.position, pointer_modifiers(&event.modifiers, None), Some(event.button), None);
                 if let Some(host) = this.host() {
                     host.send_mouse_click_event(Some(&this.mouse(event.position, pointer_modifiers(&event.modifiers, None))), cef::MouseButtonType::RIGHT, 1, 1);
                 }
@@ -590,6 +631,7 @@ impl BrowserPane {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, _, _| {
+                    this.remote_pointer("up", event.position, pointer_modifiers(&event.modifiers, None), Some(event.button), None);
                     if let Some(host) = this.host() {
                         host.send_mouse_click_event(
                             Some(&this.mouse(event.position, pointer_modifiers(&event.modifiers, None))),
@@ -601,11 +643,13 @@ impl BrowserPane {
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
+                this.remote_pointer("move", event.position, pointer_modifiers(&event.modifiers, event.pressed_button), None, None);
                 if let Some(host) = this.host() {
                     host.send_mouse_move_event(Some(&this.mouse(event.position, pointer_modifiers(&event.modifiers, event.pressed_button))), 0);
                 }
             }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| {
+                this.remote_pointer("wheel", event.position, pointer_modifiers(&event.modifiers, None), None, Some(event.delta.pixel_delta(px(20.))));
                 if let Some(host) = this.host() {
                     let delta = event.delta.pixel_delta(px(20.));
                     host.send_mouse_wheel_event(
@@ -617,6 +661,10 @@ impl BrowserPane {
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.dismiss_context(cx);
+                if this.options.remote {
+                    this.remote_key(&event.keystroke, true);
+                    return;
+                }
                 if let Some(command) = clipboard_shortcut(&event.keystroke.key, &event.keystroke.modifiers) {
                     if let Err(error) = this.edit(command, window, cx) {
                         this.clipboard_outcome = "failed";
@@ -651,6 +699,7 @@ impl BrowserPane {
                 }
             }))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+                this.remote_key(&event.keystroke, false);
                 if let (Some(host), Some(code)) = (
                     this.host(),
                     super::surface::logical_key(&event.keystroke.key),
@@ -1080,7 +1129,7 @@ mod menu_owner_tests {
         window.update(cx, |_, window, cx| {
             let view = cx.new(|cx| BrowserPane::new(BrowserOptions {
                 pane: "menu-owner-test".into(), workspace: "fixture".into(), url: "https://a.test".into(),
-                tabs: Default::default(), profile_root: PathBuf::new(), remote: true,
+                tabs: Default::default(), profile_root: PathBuf::new(), remote: true, remote_machine: None, remote_core: None,
             }, runtime, window, cx));
             view.update(cx, |view, cx| {
                 let old = view.shared.clone();

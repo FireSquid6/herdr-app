@@ -64,9 +64,9 @@ the parent PR's verification record; do not infer success from this checklist.
 - Restore a browser pane in a browser-free build. Default chrome must retain
   Pane menu access; a Browser split reports unavailable without mutation, while
   Terminal, zoom and close remain usable.
-- Verify remote Browser choices are visibly blocked and direct browser.new
-  fails closed. Use only owned remote fixtures if separately authorized;
-  deterministic rejection tests do not require real SSH credentials.
+- Verify remote Browser choices are labeled Remote. Use an isolated paired
+  Herdr Network fixture to check that splits stream from the source machine.
+  Unpaired and SSH-only routes must fail without creating a local page.
 
 Bind terminal splits with `pane.split:right` / `pane.split:down`, and browser
 splits with typed `browser.new` args containing `place: "right"` / `"down"`.

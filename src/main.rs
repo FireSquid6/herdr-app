@@ -115,6 +115,18 @@ fn main() {
     if let Some(code) = browser::execute_helper(&args) {
         std::process::exit(code);
     }
+    if std::env::var_os("HERDR_BROWSER_WORKER_MODE").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        #[cfg(all(feature = "browser", target_os = "linux"))]
+        if args.len() == 1 {
+            if let Err(error) = browser::worker::run() {
+                eprintln!("browser worker: {error:#}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        eprintln!("browser worker requires a Linux browser build and no arguments");
+        std::process::exit(2);
+    }
     #[cfg(target_os = "macos")]
     macos_check::startup(&args);
     #[cfg(windows)]

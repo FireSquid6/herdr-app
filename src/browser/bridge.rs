@@ -20,6 +20,7 @@ pub struct LoadStatus {
 
 #[derive(Default)]
 pub struct Callbacks {
+    pub skip_favicons: bool,
     pub mailbox: Mailbox,
     pub geometry: Mutex<Geometry>,
     pub ready: AtomicBool,
@@ -190,6 +191,7 @@ wrap_display_handler! {
         }
         fn on_favicon_urlchange(&self, browser: Option<&mut Browser>, urls: Option<&mut CefStringList>) {
             if self.shared.closing.load(Ordering::Acquire) || self.shared.closed.load(Ordering::Acquire) { return; }
+            if self.shared.skip_favicons { return; }
             // cef-rs 156's collection clone is read-only, but IntoIterator
             // asks for a mutable handle and silently yields zero for clones.
             // Move the callback's borrowed wrapper instead (not the CEF list's

@@ -42,7 +42,7 @@ function items(p, git, direction) {
         return [
           [`‹ Back · Split ${direction}`, "split.back", {}],
           ["Terminal", "pane.split", { direction, pane: tg.pane }],
-          ["Browser", "browser.new", { place: direction, pane: tg.pane }, owner?.machine ? "remote blocked" : "", Boolean(owner?.machine)],
+          ["Browser", "browser.new", { place: direction, pane: tg.pane }, owner?.machine ? "Remote" : "", false],
         ];
       }
       return [

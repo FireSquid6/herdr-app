@@ -594,6 +594,8 @@ export interface BrowserState {
   pane: string; workspace: string; url: string;
   loading: boolean; can_back: boolean; can_forward: boolean;
   remote: boolean; closed: boolean; available: boolean; error: string | null;
+  /** Display name of the paired machine, not a session capability. */
+  remote_machine?: string | null;
   /** Native browser identity for queuing an address-menu request. Not a pane ID. */
   owner?: string | null;
   can_open_link_in_tab?: boolean;
