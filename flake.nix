@@ -32,6 +32,12 @@
 
                 buildInputs = old.buildInputs ++ [ pkgs.aws-lc ];
 
+                # The WSL probe uses command -p, which cannot find od in the sandbox.
+                preCheck = old.preCheck + ''
+                  substituteInPlace src/wsl/find-core.sh \
+                    --replace-fail 'command -p od ' '${pkgs.coreutils}/bin/od '
+                '';
+
                 # Follow the moved settings page and test scratch-directory helpers.
                 postPatch =
                   builtins.replaceStrings
