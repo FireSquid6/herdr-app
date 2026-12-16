@@ -25,7 +25,7 @@ const events: any[] = [];
 const values = {
   View: class {}, div: element, svg: element, v_flex: element, h_flex: element,
   props: () => properties, panes: () => paneList, spaces: () => spaceList, terminals: () => terminalList,
-  theme: () => ({}), keys: () => keyList, exec() {},
+  theme: () => ({}), keys: () => keyList, window: () => ({ platform: "linux" }), exec() {},
   run: (...args: any[]) => events.push(["run", ...args]),
   closeOverlay: (id: string) => events.push(["close", id]), openOverlay() {},
 };
@@ -83,7 +83,7 @@ for (const source of ["terminal", "browser"]) {
   }
 }
 
-test("remote browser choice is visibly blocked but terminal split still works", () => {
+test("remote browser split targets the source rather than the active local space", () => {
   for (const source of ["terminal", "browser"]) {
     for (const direction of ["right", "down"]) {
       events.length = 0;
@@ -93,11 +93,9 @@ test("remote browser choice is visibly blocked but terminal split still works", 
       spaceList.unshift({ id: "local", active: true, machine: null, tabs: [{ id: "other" }] });
       const view = menu();
       click(view, `Split ${direction}`);
-      expect(text(row(view.render(cx), "Browser"))).toContain("remote blocked");
+      expect(text(row(view.render(cx), "Browser"))).toContain("Remote");
       click(view, "Browser");
-      expect(events).toEqual([]);
-      click(view, "Terminal");
-      expect(events.at(-1)).toEqual(["run", "pane.split", { direction, pane: "target" }]);
+      expect(events.at(-1)).toEqual(["run", "browser.new", { place: direction, pane: "target" }]);
       spaceList.shift();
     }
   }
@@ -121,11 +119,12 @@ test("default build does not hide terminal split behind browser availability", (
 test("keyboard enters and leaves split choices; Escape then closes root menu", () => {
   const view = menu();
   const key = (key: string) => view.render(cx).calls.on_key_down[0]({ key }, cx);
+  key("down"); // Skip Rename.
   key("right");
   expect(text(view.render(cx))).toContain("Terminal");
   key("left");
   expect(text(view.render(cx))).toContain("Split down");
-  key("down"); key("enter");
+  key("down"); key("down"); key("enter");
   key("down"); key("enter");
   expect(events.at(-1)).toEqual(["run", "browser.new", { place: "down", pane: "target" }]);
   events.length = 0;

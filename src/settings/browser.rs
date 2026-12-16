@@ -1,11 +1,12 @@
 //! Address interpretation shared by browser commands and the native address field.
 
-pub const DEFAULT_URL: &str = "https://www.google.com";
+pub const DEFAULT_URL: &str = "about:blank";
 pub const DEFAULT_SEARCH: &str = "https://www.google.com/search?q={query}";
 
 pub fn target(input: &str, template: &str) -> String {
     let input = input.trim();
     if input.is_empty() { return DEFAULT_URL.into(); }
+    if input == "about:blank" { return input.into(); }
     if let Some((scheme, rest)) = input.split_once("://") {
         if scheme.eq_ignore_ascii_case("http") { return format!("http://{rest}"); }
         if scheme.eq_ignore_ascii_case("https") { return format!("https://{rest}"); }
@@ -34,6 +35,10 @@ pub fn target(input: &str, template: &str) -> String {
             }
         }
     }
+    search(input, template)
+}
+
+pub fn search(input: &str, template: &str) -> String {
     let query: String = input.bytes().map(|b| {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() }
         else { format!("%{b:02X}") }
@@ -50,6 +55,9 @@ mod tests {
 
     #[test]
     fn addresses_and_searches_use_only_web_urls_and_encode_queries() {
+        assert_eq!(target("", DEFAULT_SEARCH), "about:blank");
+        assert_eq!(target("about:blank", DEFAULT_SEARCH), "about:blank");
+        assert_eq!(search("example.com & λ", DEFAULT_SEARCH), "https://www.google.com/search?q=example.com%20%26%20%CE%BB");
         assert_eq!(target("example.com/path", "https://search.example/?q={query}"), "https://example.com/path");
         assert_eq!(target("cats & dogs", "https://search.example/?q={query}"), "https://search.example/?q=cats%20%26%20dogs");
         assert_eq!(target("javascript:alert(1)", "https://search.example/?q={query}"), "https://search.example/?q=javascript%3Aalert%281%29");

@@ -12,8 +12,32 @@ pub(super) fn padding(n: &Node) -> (f32, f32) {
     n.padding.map_or((0.0, 0.0), |p| p.axes())
 }
 
-pub(super) fn frame_border(frame: &PaneFrame, focused: bool) -> Option<&Line> {
-    if focused { frame.focus.as_ref().or(frame.border.as_ref()) } else { frame.border.as_ref() }
+#[derive(Clone, Copy)]
+pub(super) struct TabFrame<'a> {
+    pub(super) style: &'a PaneFrame,
+    show_focus: bool,
+}
+
+impl<'a> TabFrame<'a> {
+    pub(super) fn for_tab(style: &'a PaneFrame, tab: &Tab) -> Option<Self> {
+        Self::new(style, tab.root.panes().len(), tab.shown())
+    }
+
+    pub(super) fn new(style: &'a PaneFrame, panes: usize, shown: &Node) -> Option<Self> {
+        let split = panes > 1;
+        (style.lone || split).then_some(Self {
+            style,
+            show_focus: style.focus_lone.unwrap_or(true) || (split && !shown.is_pane()),
+        })
+    }
+
+    pub(super) fn border(self, focused: bool) -> Option<&'a Line> {
+        if focused && self.show_focus {
+            self.style.focus.as_ref().or(self.style.border.as_ref())
+        } else {
+            self.style.border.as_ref()
+        }
+    }
 }
 
 pub(super) fn header_height(header: &Header) -> f32 {
@@ -84,34 +108,116 @@ fn shares(children: &[&Node], available: f32, zoom: f32) -> Vec<f32> {
     sizes
 }
 
-fn pane_size(n: &Node, size: Size<Pixels>, target: &str, frame: Option<&PaneFrame>, focused: &HashSet<String>, zoom: f32) -> Option<Size<Pixels>> {
+fn block_bounds(n: &Node, bounds: Bounds<Pixels>, target: &str, frame: Option<&PaneFrame>, focused: &HashSet<String>, zoom: f32) -> Option<Bounds<Pixels>> {
     if n.hidden { return None; }
-    let mut size = content_size(n, size, focused.contains(&n.id), zoom);
+    let border = node_border(n, focused.contains(&n.id)).map_or(0.0, |line| line.width) * zoom;
+    let mut origin = bounds.origin + point(px(border), px(border));
+    let size = inset(bounds.size, 2.0 * border, 2.0 * border);
+    if n.content().is_some() {
+        return (n.id == target).then_some(Bounds::new(origin, size));
+    }
+    let (y, x) = padding(n);
+    origin += point(px(x * zoom), px(y * zoom));
+    let size = content_size(n, bounds.size, focused.contains(&n.id), zoom);
     match &n.kind {
-        Kind::Block { .. } if n.id == target => {
-            if let Some(frame) = frame.filter(|_| n.is_pane()) {
-                let border = frame_border(frame, focused.contains(&n.id)).map_or(0.0, |line| line.width) * zoom;
-                let header = frame.header.as_ref().filter(|h| !h.hover()).map_or(0.0, header_height) * zoom;
-                size = inset(size, 2.0 * border, 2.0 * border + header);
-            }
-            Some(size)
-        }
         Kind::Row { children } | Kind::Column { children } => {
             let row = n.axis() == Some(Axis::Row);
             let children: Vec<_> = children.iter().filter(|n| !n.hidden).collect();
-            let separators = separator_width(n, gap(n, frame)) * zoom * children.len().saturating_sub(1) as f32;
-            let available = f32::from(if row { size.width } else { size.height }) - separators;
+            let separator = separator_width(n, gap(n, frame)) * zoom;
+            let available = f32::from(if row { size.width } else { size.height }) - separator * children.len().saturating_sub(1) as f32;
             for (child, span) in children.iter().zip(shares(&children, available, zoom)) {
                 let size = if row { gpui::size(px(span), size.height) } else { gpui::size(size.width, px(span)) };
-                if let Some(size) = pane_size(child, size, target, frame, focused, zoom) { return Some(size); }
+                if let Some(bounds) = block_bounds(child, Bounds::new(origin, size), target, frame, focused, zoom) { return Some(bounds); }
+                if row { origin.x += px(span + separator); } else { origin.y += px(span + separator); }
             }
             None
         }
         Kind::Stack { header, .. } => {
             let height = header.as_ref().map_or(0.0, header_height) * zoom;
-            pane_size(n.active_child()?, inset(size, 0.0, height), target, frame, focused, zoom)
+            if header.as_ref().is_some_and(|h| !h.bottom()) { origin.y += px(height); }
+            block_bounds(n.active_child()?, Bounds::new(origin, inset(size, 0.0, height)), target, frame, focused, zoom)
         }
         _ => None,
+    }
+}
+
+fn pane_size(n: &Node, size: Size<Pixels>, target: &str, frame: Option<TabFrame<'_>>, focused: &HashSet<String>, zoom: f32) -> Option<Size<Pixels>> {
+    let bounds = block_bounds(n, Bounds::new(Point::default(), size), target, frame.map(|f| f.style), focused, zoom)?;
+    let n = n.find(target)?;
+    let (y, x) = padding(n);
+    let mut size = inset(bounds.size, 2.0 * x * zoom, 2.0 * y * zoom);
+    if let Some(frame) = frame.filter(|_| n.is_pane()) {
+        let border = frame.border(focused.contains(&n.id)).map_or(0.0, |line| line.width) * zoom;
+        let header = frame.style.header.as_ref().filter(|h| !h.hover()).map_or(0.0, header_height) * zoom;
+        size = inset(size, 2.0 * border, 2.0 * border + header);
+    }
+    Some(size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TabFrame, pane_size};
+    use crate::layout::{Axis, Content, Line, Node, PaneFrame};
+    use crate::model::Tab;
+    use gpui::px;
+    use serde_json::json;
+    use std::collections::HashSet;
+
+    #[test]
+    fn a_single_pane_uses_the_resting_border_and_keeps_its_header() {
+        let mut style: PaneFrame = serde_json::from_value(json!({
+            "lone": true,
+            "focus_lone": false,
+            "focus": { "width": 3, "color": "accent" },
+            "header": { "height": 10, "content": { "mod": "pane" } }
+        })).unwrap();
+        let tab = Tab::new("tab", "", "a", "t1");
+        let size = gpui::size(px(100.), px(80.));
+        let focused = HashSet::from(["a".into()]);
+        let inner = |frame: TabFrame<'_>| pane_size(&tab.root, size, "a", Some(frame), &focused, 1.).unwrap();
+
+        let frame = TabFrame::new(&style, 1, tab.shown()).unwrap();
+        assert!(frame.border(true).is_none());
+        assert_eq!(inner(frame), gpui::size(px(100.), px(70.)));
+
+        style.border = Some(Line { width: 3., color: "border".into() });
+        let frame = TabFrame::new(&style, 1, tab.shown()).unwrap();
+        assert_eq!(frame.border(true).unwrap().color, "border");
+        assert_eq!(inner(frame), gpui::size(px(94.), px(64.)));
+
+        style.focus_lone = None;
+        let frame = TabFrame::new(&style, 1, tab.shown()).unwrap();
+        assert_eq!(frame.border(true).unwrap().color, "accent");
+        assert_eq!(inner(frame), gpui::size(px(94.), px(64.)));
+    }
+
+    #[test]
+    fn the_focus_line_can_show_only_in_an_unzoomed_split() {
+        let mut style: PaneFrame = serde_json::from_value(json!({
+            "focus_lone": false,
+            "focus": { "width": 3, "color": "accent" }
+        })).unwrap();
+        let mut tab = Tab::new("tab", "", "a", "t1");
+        let other = Node::block("b", Content::Terminal { terminal: "t2".into() });
+        assert!(tab.root.split("a", Axis::Row, other, "row".into()));
+        let size = gpui::size(px(100.), px(80.));
+        let focused = HashSet::from(["a".into()]);
+        let inner = |shown: &Node, frame: TabFrame<'_>| pane_size(shown, size, "a", Some(frame), &focused, 1.).unwrap();
+
+        let frame = TabFrame::new(&style, 2, tab.shown()).unwrap();
+        assert_eq!(frame.border(true).unwrap().color, "accent");
+        assert!(frame.border(false).is_none());
+        assert_eq!(inner(tab.shown(), frame), gpui::size(px(44.), px(74.)));
+
+        tab.zoomed = Some("a".into());
+        let frame = TabFrame::new(&style, 2, tab.shown()).unwrap();
+        assert!(frame.border(true).is_none());
+        assert_eq!(inner(tab.shown(), frame), size);
+
+        style.focus_lone = None;
+        let frame = TabFrame::new(&style, 2, tab.shown()).unwrap();
+        assert_eq!(frame.border(true).unwrap().color, "accent");
+        assert_eq!(inner(tab.shown(), frame), gpui::size(px(94.), px(74.)));
     }
 }
 
@@ -144,7 +250,7 @@ impl AppWindow {
     fn displayed_size(&self, shown: &Node, panes: usize, pane: &str, focused: &HashSet<String>, window: &Window) -> Option<(u16, u16)> {
         let (context, area) = self.context_area()?;
         let frame = match context.content() {
-            Some(Content::Context { pane: Some(frame), .. }) if frame.lone || panes > 1 => Some(frame),
+            Some(Content::Context { pane: Some(frame), .. }) => TabFrame::new(frame, panes, shown),
             _ => None,
         };
         let zoom = settings::zoom();
@@ -155,9 +261,27 @@ impl AppWindow {
         Some(crate::terminal::grid_size(size, crate::terminal::cell_size(window)))
     }
 
+    /// Use the full split layout even if it has never been drawn unzoomed.
+    pub(super) fn unzoomed_neighbor(&self, tab: &Tab, from: &str, dir: &str) -> Option<String> {
+        let (context, area) = self.context_area()?;
+        let frame = match context.content() {
+            Some(Content::Context { pane: Some(frame), .. }) if frame.lone || tab.root.panes().len() > 1 => Some(frame),
+            _ => None,
+        };
+        let zoom = settings::zoom();
+        let (y, x) = padding(context);
+        let origin = self.bounds.borrow().get(&context.id)?.origin + point(px(x * zoom), px(y * zoom));
+        let bounds = Bounds::new(origin, inset(area, 2.0 * x * zoom, 2.0 * y * zoom));
+        let focused = tab.root.path_to(from)?.into_iter().collect();
+        let geometry = |id: &str| block_bounds(&tab.root, bounds, id, frame, &focused, zoom);
+        let candidates = tab.root.visible_blocks().into_iter().filter(|n| n.is_pane() && n.id != from)
+            .filter_map(|n| Some((n.id.clone(), geometry(&n.id)?)));
+        nearest(geometry(from)?, dir, candidates, &self.pane_history)
+    }
+
     /// The block tabs show in, and the area it was last drawn with.
     fn context_area(&self) -> Option<(&Node, Size<Pixels>)> {
-        let context = self.chrome.visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Context { .. })))?;
+        let context = self.shown_chrome().visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Context { .. })))?;
         let size = self.bounds.borrow().get(&context.id)?.size;
         (size.width > px(0.0) && size.height > px(0.0)).then_some((context, size))
     }

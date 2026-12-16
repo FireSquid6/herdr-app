@@ -19,7 +19,7 @@ const AGENTS = [
   ["opencode", "OpenCode", "icons/opencode.svg"],
   ["amp", "Amp", "icons/amp.svg"],
   ["gemini", "Gemini", "icons/gemini.svg"],
-  ["cursor-agent", "Cursor", "icons/cursor.svg"],
+  ["agent", "Cursor", "icons/cursor.svg"],
   ["copilot", "Copilot", "icons/copilot.svg"],
   ["grok", "Grok", "icons/grok.svg"],
   ["kimi", "Kimi", "icons/kimi.svg"],
@@ -392,7 +392,7 @@ export default class Taskbar {
         .border_color(none)
         .hover((s) => s.border_color(C.shadow))
         .tooltip(tip)
-        .on_click(() => perform(act))
+        .on_click((_e, cx) => perform(act, cx))
         .child(inner),
     );
   }

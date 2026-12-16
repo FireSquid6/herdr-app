@@ -8,11 +8,13 @@ use std::{sync::mpsc, time::Duration};
 
 #[derive(Default)]
 pub struct Slot {
+    pub network_peer: Option<String>,
     pub document: Option<Document>,
     pub version: u64,
     pub available: bool,
     pub read_attempted: bool,
     pub connected: bool,
+    pub legacy_child_lifetime: bool,
     connected_since: Option<u64>,
     pub pending: Option<mpsc::Receiver<Outcome>>,
     pub dirty: bool,

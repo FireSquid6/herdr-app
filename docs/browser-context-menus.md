@@ -1,5 +1,9 @@
 # Browser menus and page-text clipboard (#4)
 
+The private runs and suite counts below describe the original feature branch
+(`5ed34ca`), not this upstream port. Repeat native acceptance on an isolated
+compositor with owned fixtures before treating the port as verified.
+
 Private native run 14 passed the listed acceptance matrix, including the queued
 Paste race reproduced in runs 11–12. The fix retains the snapshot/global Busy
 through an ordered native-input acknowledgment, not merely browser dispatch.
@@ -30,9 +34,8 @@ fix passed private native address-menu testing without relaxing CEF owner guards
 ## Operational clipboard contract
 
 Page-text clipboard is wired through stock CEF, not a required custom runtime.
-The minimum operational contract in the parent/root
-`docs/native-clipboard-runtime-contract.md` is authoritative; its stronger
-optional engine-session proposal is not a requirement for this delivery.
+The original parent runtime contract did not require a custom engine session.
+The operational guarantees and limitations are summarized here.
 
 - `browser.copy`, `browser.cut`, `browser.paste`, trusted menu actions and normal
   editing aliases target the focused page or address editor. Page transport is
@@ -54,8 +57,8 @@ optional engine-session proposal is not a requirement for this delivery.
   Unidentified keyup through CEF's internal DevTools API; the actor stays Busy
   until its correlated native input acknowledgment. No debug port is opened.
   This extra trusted keyup is observable, but no keydown or clipboard DOM event
-  is synthesized. The same-widget normal-input queue ordering is documented in
-  the parent runtime contract. Method success does not expose ACK source/state
+  is synthesized. This relies on normal input queue ordering on
+  the same widget. Method success does not expose ACK source/state
   and is not an unconditional input-suppression guarantee. Detected frame/agent
   loss, error or timeout disables reuse rather than retrying. There is no
   immediate post-Paste scrub, preserving eligible native-Paste reads.
@@ -99,8 +102,8 @@ menu capability.
 Normal editing aliases are Ctrl+C/X/V, Ctrl+Shift+V (plain-text Paste / MatchStyle
 equivalent), Ctrl+Insert (Copy), Shift+Insert (Paste), Shift+Delete (Cut), without
 Alt/Meta. Ctrl+Shift+C/X/Insert/Delete are not clipboard aliases. Explicit custom
-global/layout bindings retain precedence. General new-browser shortcuts (#3),
-popup/opener behavior (#6) and reopen (#7) remain deferred.
+global/layout bindings retain precedence over the `browser` shortcuts in
+`keys.json`. Popup/opener behavior (#6) and reopen (#7) remain deferred.
 
 ## Evidence and remaining acceptance
 
@@ -136,5 +139,5 @@ Final suites: 476 native and 429 default-off unit passes (one ignored each),
 30 integration passes per configuration, pixel tests and 114 script tests.
 Parent results distinguish actual Wayland exchange, native semantic probes and
 stubbed tests. These are owned fixtures, not universal website certification;
-rich clipboard, general browser shortcuts and real-desktop testing remain outside
+rich clipboard and real-desktop testing remain outside
 this delivery. Historical failed/intermediate receipts are retained honestly.

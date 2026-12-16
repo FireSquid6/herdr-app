@@ -3,7 +3,7 @@
 use gpui::{AnyElement, ParentElement, Styled, div, prelude::FluentBuilder};
 #[cfg(all(feature = "browser", target_os = "linux"))]
 use gpui::{Context, IntoElement, Render, WeakEntity, Window};
-use gpui_shell::{
+use herdr_shell::{
     ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentArgument,
     ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry,
     ConstructorDescriptor, MaterializeRequest,
@@ -52,9 +52,9 @@ pub fn remove(pane: &str) {
 pub struct NativePage(pub WeakEntity<crate::browser::BrowserPane>);
 #[cfg(all(feature = "browser", target_os = "linux"))]
 impl Render for NativePage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.0
-            .update(cx, |view, cx| view.render_page(cx))
+            .update(cx, |view, cx| view.render_page(window, cx))
             .unwrap_or_else(|_| div().into_any_element())
     }
 }
@@ -85,7 +85,7 @@ impl ComponentMaterializer for Page {
         )
     }
 }
-pub fn components() -> gpui_shell::FrozenComponentRegistry {
+pub fn components() -> herdr_shell::FrozenComponentRegistry {
     let mut registry =
         ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, "herdr-browser").expect("registry");
     registry.register(ComponentDescriptor::new("BrowserPage", Arc::new(Page))
@@ -104,7 +104,7 @@ mod tests {
     use super::*;
     #[test]
     fn generated_types_match_the_native_surface_module() {
-        let declarations = gpui_shell::type_declarations(&components());
+        let declarations = herdr_shell::type_declarations(&components());
         assert!(declarations.contains("declare module \"herdr-browser\""));
         assert!(
             declarations

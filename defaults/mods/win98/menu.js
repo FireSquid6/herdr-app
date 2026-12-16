@@ -65,11 +65,11 @@ export default class Menu {
     this.release();
   }
 
-  choose(it) {
+  choose(it, cx) {
     if (!it || it.disabled || it.sep) return;
     if (it.sub) return;
     this.closeAll();
-    perform(it.act);
+    perform(it.act, cx);
   }
 
   openSub(i, bounds) {
@@ -117,7 +117,7 @@ export default class Menu {
       case "enter":
       case "space":
         if (items[this.at]?.sub) this.openSub(this.at, null);
-        else this.choose(items[this.at]);
+        else this.choose(items[this.at], cx);
         break;
       default: {
         // An access key picks its item.
@@ -126,7 +126,7 @@ export default class Menu {
         if (i < 0) return;
         this.at = i;
         if (items[i].sub) this.openSub(i, null);
-        else this.choose(items[i]);
+        else this.choose(items[i], cx);
       }
     }
     cx.stop_propagation();
@@ -167,7 +167,7 @@ export default class Menu {
         if (it.sub) {
           this.openSub(i, null);
           cx.notify();
-        } else this.choose(it);
+        } else this.choose(it, cx);
       })
       .child(lead)
       .child(div().flex_1().min_w(0).child(label(it.label, { bold: it.bold })))

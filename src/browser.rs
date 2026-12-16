@@ -1,15 +1,19 @@
 //! Experimental Linux Wayland CPU/offscreen browser. Sandbox settings remain on;
 //! this module is not a claim of a completed runtime sandbox/performance audit.
 mod arguments;
+mod automation;
 mod bridge;
 mod clipboard_shuttle;
+pub(crate) mod codec;
 mod context_menu;
 mod favicon;
 mod pane;
 mod policy;
 mod surface;
+pub(crate) mod worker;
 use cef::{ImplBrowser, ImplBrowserHost, ImplRequestContext};
 pub use pane::{BrowserEvent, BrowserOptions, BrowserPane};
+pub use policy::profile_path;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -22,14 +26,53 @@ use std::{
 };
 
 struct Page {
+    workspace: String,
     browser: cef::Browser,
     shared: Arc<bridge::Callbacks>,
 }
 struct WorkspaceContext {
+    workspace: String,
+    disconnect: Disconnect,
     context: cef::RequestContext,
     ready: Arc<AtomicBool>,
     created: Instant,
 }
+
+enum Disconnect {
+    Idle,
+    WaitingForPages,
+    ClosingPool(Arc<AtomicBool>),
+}
+
+impl Disconnect {
+    fn allows_page(&self) -> bool {
+        matches!(self, Self::Idle)
+    }
+
+    fn request(&mut self) {
+        if self.allows_page() {
+            *self = Self::WaitingForPages;
+        }
+    }
+
+    fn pump<'a>(
+        &mut self,
+        workspace: &str,
+        pages: impl IntoIterator<Item = &'a str>,
+    ) -> Option<Arc<AtomicBool>> {
+        match self {
+            Self::WaitingForPages if !pages.into_iter().any(|id| id == workspace) => {
+                let done = Arc::new(AtomicBool::new(false));
+                *self = Self::ClosingPool(done.clone());
+                return Some(done);
+            }
+            Self::ClosingPool(done) if done.load(Ordering::Acquire) => *self = Self::Idle,
+            _ => {}
+        }
+        None
+    }
+}
+
 struct State {
     _app: Option<cef::App>,
     resources: PathBuf,
@@ -108,19 +151,24 @@ pub struct Runtime {
 /// page, never for an exclusively remote/no-pane session. Once started, CEF has
 /// process-global services: this is not a full per-workspace engine-egress audit.
 pub fn initialize() -> anyhow::Result<Runtime> {
-    safe_environment()?;
     anyhow::ensure!(
         std::env::var_os("WAYLAND_DISPLAY").is_some()
             || std::env::var_os("WAYLAND_SOCKET").is_some(),
         "browser requires native Wayland"
     );
+    let root = std::env::var_os("HERDR_BROWSER_PROFILE_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::mods::app_dir().join("browser-profiles"));
+    initialize_at(root)
+}
+
+// OSR uses headless Ozone. Only the GPUI desktop above needs a Wayland display.
+fn initialize_at(root: PathBuf) -> anyhow::Result<Runtime> {
+    safe_environment()?;
     anyhow::ensure!(
         !REGISTERED.swap(true, Ordering::AcqRel),
         "browser runtime may be registered only once per process"
     );
-    let root = std::env::var_os("HERDR_BROWSER_PROFILE_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| crate::mods::app_dir().join("browser-profiles"));
     std::fs::create_dir_all(&root)?;
     let root = root.canonicalize()?;
     let resources = std::env::var_os("HERDR_BROWSER_RUNTIME")
@@ -206,8 +254,8 @@ impl State {
     }
 }
 
-fn pump() {
-    let ready = STATE.with_borrow_mut(|state| {
+fn pump_engine() -> bool {
+    STATE.with_borrow_mut(|state| {
         if let Some(state) = state {
             if !state.engine_initialized {
                 return false;
@@ -229,12 +277,22 @@ fn pump() {
             state
                 .pages
                 .retain(|p| !p.shared.closed.load(Ordering::Acquire));
+            // Even hidden pages can open connections until OnBeforeClose.
+            for owner in state.contexts.values_mut() {
+                let pages = state.pages.iter().map(|page| page.workspace.as_str());
+                if let Some(done) = owner.disconnect.pump(&owner.workspace, pages) {
+                    owner.context.close_all_connections(Some(&mut bridge::Disconnected::new(done)));
+                }
+            }
             state.ready.ready.load(Ordering::Acquire)
         } else { false }
-    });
+    })
+}
+
+fn pump() {
     // The helper must not initialize CEF in a remote/no-page session. Its CEF
     // callbacks touch mailboxes only; advance outside the runtime state borrow.
-    if ready {
+    if pump_engine() {
         CLIPBOARD.with_borrow_mut(|state| {
             if !state.attempted && !state.shutting_down {
                 state.attempted = true;
@@ -313,7 +371,9 @@ impl Runtime {
         let started = Instant::now();
         loop {
             pump();
-            if STATE.with_borrow(|s| s.as_ref().is_none_or(|s| s.pages.is_empty()))
+            if STATE.with_borrow(|s| s.as_ref().is_none_or(|s| {
+                s.pages.is_empty() && s.contexts.values().all(|owner| owner.disconnect.allows_page())
+            }))
                 && clipboard_shuttle::outstanding_helper_count() == 0
                 && CLIPBOARD.with_borrow(|state| state.coordinator.as_ref().is_none_or(|actor| actor.closing_count() == 0)) {
                 break;
@@ -343,6 +403,37 @@ impl Drop for Runtime {
     }
 }
 
+/// Closing a browser is asynchronous. A new owner must wait for both
+/// OnBeforeClose (the pump removes those pages) and the connection pool.
+pub fn disconnect(workspace: &str) {
+    STATE.with_borrow_mut(|state| {
+        let Some(state) = state else { return };
+        for owner in state.contexts.values_mut().filter(|owner| owner.workspace == workspace) {
+            // A context that hasn't initialized yet has never hosted a page.
+            if owner.ready.load(Ordering::Acquire) {
+                owner.disconnect.request();
+            }
+        }
+    });
+}
+
+pub(crate) fn web_origin(raw: &str) -> anyhow::Result<String> {
+    anyhow::ensure!(raw.len() <= 8192 && !raw.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\'), "Invalid browser URL");
+    let url = gpui::http_client::Url::parse(raw)?;
+    anyhow::ensure!(matches!(url.scheme(), "https" | "http") && raw.starts_with(&format!("{}://",url.scheme())) && url.has_host() && url.username().is_empty() && url.password().is_none(), "Expected HTTP(S) URL without credentials");
+    Ok(url.origin().ascii_serialization())
+}
+
+fn memory_key(pane: &str) -> PathBuf {
+    policy::profile_path(std::path::Path::new("memory"), pane)
+}
+
+fn release_memory_context(pane: &str) {
+    STATE.with_borrow_mut(|state| {
+        if let Some(state) = state { state.contexts.remove(&memory_key(pane)); }
+    });
+}
+
 fn create_page(
     options: &BrowserOptions,
     shared: Arc<bridge::Callbacks>,
@@ -369,24 +460,33 @@ fn create_page(
         if !state.ready.ready.load(Ordering::Acquire) || state.pump_count == 0 {
             return Ok(None);
         }
-        let path = policy::profile_path(&root, &options.workspace);
+        if state.contexts.values().any(|owner| {
+            owner.workspace == options.workspace && !owner.disconnect.allows_page()
+        }) {
+            return Ok(None);
+        }
+        let memory = options.tabs.ephemeral;
+        let path = if memory { memory_key(&options.pane) } else { policy::profile_path(&root, &options.workspace) };
         if !state.contexts.contains_key(&path) {
-            std::fs::create_dir_all(&path)?;
-            anyhow::ensure!(
-                path.canonicalize()? == path,
-                "workspace profile must not be a symlink"
-            );
-            let settings = cef::RequestContextSettings {
-                cache_path: path.to_string_lossy().as_ref().into(),
-                persist_session_cookies: 1,
-                ..Default::default()
-            };
-            tracing::info!(workspace = %options.workspace, "creating persistent local workspace request context");
+            let mut settings = cef::RequestContextSettings::default();
+            if !memory {
+                std::fs::create_dir_all(&path)?;
+                anyhow::ensure!(path.canonicalize()? == path, "workspace profile must not be a symlink");
+                settings.cache_path = path.to_string_lossy().as_ref().into();
+                settings.persist_session_cookies = 1;
+            }
+            tracing::info!(workspace = %options.workspace, memory, "creating local browser request context");
             let ready = Arc::new(AtomicBool::new(false));
             let mut handler = bridge::WorkspaceContext::new(ready.clone());
             let context = cef::request_context_create_context(Some(&settings), Some(&mut handler))
                 .ok_or_else(|| anyhow::anyhow!("cannot create isolated workspace context"))?;
-            state.contexts.insert(path.clone(), WorkspaceContext { context, ready, created: Instant::now() });
+            state.contexts.insert(path.clone(), WorkspaceContext {
+                workspace: options.workspace.clone(),
+                disconnect: Disconnect::Idle,
+                context,
+                ready,
+                created: Instant::now(),
+            });
             // Initialization posts work to CEF. Do not attempt CreateBrowserSync
             // in the same tick, even if a callback happened synchronously.
             return Ok(None);
@@ -405,9 +505,49 @@ fn create_page(
             .ok_or_else(|| anyhow::anyhow!("CEF page creation failed"))?;
         tracing::info!(pane = %options.pane, "windowless CEF page created");
         state.pages.push(Page {
+            workspace: options.workspace.clone(),
             browser: browser.clone(),
             shared,
         });
         Ok(Some(browser))
     })
+}
+
+#[cfg(test)]
+mod disconnect_tests {
+    use super::*;
+
+    #[test]
+    fn empty_workspace_drains_once_per_owner() {
+        let mut drain = Disconnect::Idle;
+        assert!(drain.pump("a", []).is_none());
+        for _ in 0..2 {
+            drain.request();
+            let done = drain.pump("a", []).expect("pages already removed");
+            assert!(!done.load(Ordering::Acquire));
+            assert!(!drain.allows_page());
+            done.store(true, Ordering::Release);
+            assert!(drain.pump("a", []).is_none());
+            assert!(drain.allows_page());
+        }
+    }
+
+    #[test]
+    fn pump_waits_for_pages_then_pool_callback() {
+        let mut drain = Disconnect::Idle;
+        assert!(drain.allows_page());
+        drain.request();
+        assert!(!drain.allows_page());
+        // The visible page closes first; the hidden page still owns the pool.
+        assert!(drain.pump("a", ["a", "b", "a"]).is_none());
+        assert!(drain.pump("a", ["b", "a"]).is_none());
+        assert!(!drain.allows_page());
+        let done = drain.pump("a", ["b"]).expect("close pool without a new owner");
+        drain.request();
+        assert!(drain.pump("a", []).is_none());
+        assert!(!drain.allows_page());
+        done.store(true, Ordering::Release);
+        assert!(drain.pump("a", []).is_none());
+        assert!(drain.allows_page());
+    }
 }

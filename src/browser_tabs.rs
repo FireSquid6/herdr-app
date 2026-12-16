@@ -3,10 +3,13 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BrowserTabs {
-    #[serde(default)]
+    #[serde(default, alias = "tabs")]
     pub items: Vec<BrowserTab>,
     #[serde(default)]
     pub selected: String,
+    /// Never restore an isolated pane into the workspace cookie jar.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ephemeral: bool,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BrowserTab {
@@ -23,11 +26,20 @@ mod tests {
             BrowserTab { id: "".into(), url: "https://empty.test".into() },
             BrowserTab { id: "a".into(), url: "https://first.test".into() },
             BrowserTab { id: "a".into(), url: "https://duplicate.test".into() },
-        ], selected: "missing".into() };
+        ], selected: "missing".into(), ..Default::default() };
         tabs.ensure("https://fallback.test");
         assert_eq!(tabs.items.len(), 1);
         assert_eq!(tabs.selected, "a");
         assert_eq!(tabs.url(), Some("https://first.test"));
+    }
+    #[test]
+    fn isolated_storage_survives_layout_restore_without_changing_legacy_profiles() {
+        let mut tabs = BrowserTabs::default();
+        tabs.ensure("https://example.org");
+        assert!(serde_json::to_value(&tabs).unwrap().get("ephemeral").is_none());
+        tabs.ephemeral = true;
+        let restored: BrowserTabs = serde_json::from_value(serde_json::to_value(&tabs).unwrap()).unwrap();
+        assert!(restored.ephemeral);
     }
     #[test]
     fn legacy_migration_and_close_preserve_selection_and_order() {
@@ -49,6 +61,23 @@ mod tests {
 
 impl BrowserTabs {
     pub fn is_empty(&self) -> bool { self.items.is_empty() }
+
+    /// The former core-owned slot stored a v1 catalog or a single URL in mod props.
+    pub fn from_slot(props: &serde_json::Value) -> Self {
+        let mut tabs: Self = match props.get("browser") {
+            Some(group) if group["version"] == 1 => serde_json::from_value(group.clone()).unwrap_or_default(),
+            Some(_) => return Self::default(),
+            None => serde_json::from_value(props["tabs"].clone()).unwrap_or_default(),
+        };
+        tabs.ensure(props["url"].as_str().unwrap_or("about:blank"));
+        for tab in &mut tabs.items {
+            // A saved URL must never become a search query.
+            if !tab.url.starts_with("https://") && !tab.url.starts_with("http://") {
+                tab.url = "about:blank".into();
+            }
+        }
+        tabs
+    }
     /// Old URL-only documents become one stable tab on first ownership.
     pub fn ensure(&mut self, url: &str) {
         let mut seen = std::collections::HashSet::new();
@@ -92,6 +121,22 @@ impl BrowserTabs {
 mod persistence_tests {
     use super::*;
     use crate::layout::Content;
+    #[test]
+    fn core_slot_restores_tab_order_and_selection_without_searching_invalid_urls() {
+        let node: crate::layout::Node = serde_json::from_value(serde_json::json!({
+            "id":"web", "type":"block", "content":{"mod":"herdr-native-browser", "props":{
+                "browser":{"version":1, "selected":"b", "tabs":[
+                    {"id":"a", "url":"file:///private"}, {"id":"b", "url":"https://saved.test/"}
+                ]}
+            }}
+        })).unwrap();
+        let Some(Content::Browser { url, tabs }) = node.content() else { panic!() };
+        assert_eq!(url, "https://saved.test/");
+        assert_eq!(tabs.selected, "b");
+        assert_eq!(tabs.items[0].url, "about:blank");
+        assert_eq!(tabs.items[1].id, "b");
+    }
+
     #[test]
     fn url_only_documents_roundtrip_without_losing_legacy_field() {
         let mut old: Content = serde_json::from_str(r#"{"url":"https://saved.test/form?q=one"}"#).unwrap();

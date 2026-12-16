@@ -4,13 +4,31 @@
 
 use crate::mods::{self, Request};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(windows)]
 use uds_windows::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::time::Duration;
+
+fn reply_timeout(cmd: &Value) -> Duration {
+    if cmd.get("browser").is_some() || cmd.get("desktop").is_some() {
+        return Duration::from_secs(90);
+    }
+    if cmd.get("shot").is_some() {
+        return Duration::from_secs(30);
+    }
+    if let Some(name) = cmd.get("do").and_then(Value::as_str) {
+        let name = crate::keys::current(name);
+        let action = name.split_once(':').map_or(name.as_str(), |(action, _)| action);
+        if matches!(action, "space.new" | "tab.new" | "pane.split" | "terminal.open") {
+            // Two folders, each with a possible shell fallback, at up to 10s per call.
+            return Duration::from_secs(45);
+        }
+    }
+    Duration::from_secs(5)
+}
 
 fn socket() -> PathBuf {
     mods::app_dir().join("herdr-app.sock")
@@ -38,12 +56,13 @@ pub fn listen(tx: async_channel::Sender<Request>) {
 
 fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
     let mut line = String::new();
-    if BufReader::new(&stream).read_line(&mut line).is_err() {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    if BufReader::new((&stream).take(2 << 20)).read_line(&mut line).is_err() || !line.ends_with('\n') {
         return;
     }
     let reply = match serde_json::from_str::<Value>(&line) {
         Ok(cmd) => {
-            let timeout = Duration::from_secs(if cmd.get("shot").is_some() { 30 } else { 5 });
+            let timeout = reply_timeout(&cmd);
             let (reply_tx, reply_rx) = std::sync::mpsc::channel();
             let _ = tx.send_blocking(Request::Control { cmd, reply: reply_tx });
             reply_rx.recv_timeout(timeout).unwrap_or_else(|_| json!({ "error": "the window did not answer" }))
@@ -90,11 +109,25 @@ pub fn client(args: &[String]) -> i32 {
         [verb] if verb == "status" => json!({ "status": true }),
         [verb] if verb == "ls" => json!({ "ls": true }),
         [verb, message] if verb == "feedback" => json!({ "do": "app.feedback", "args": { "message": message, "from": "agent" } }),
+        [verb, operation, rest @ ..] if verb == "desktop" => match parse_args(rest) {
+            Ok(Value::Object(mut fields)) => {
+                fields.insert("op".into(), json!(operation));
+                inherit_desktop_target(operation, &mut fields);
+                json!({"desktop":fields})
+            }
+            Ok(Value::Null) => {
+                let mut fields = serde_json::Map::from_iter([("op".into(), json!(operation))]);
+                inherit_desktop_target(operation, &mut fields);
+                json!({"desktop":fields})
+            }
+            Ok(_) => return fail("desktop arguments must be an object"),
+            Err(error) => return fail(&error),
+        },
         [verb, command, rest @ ..] if verb == "do" => match parse_args(rest) {
             Ok(a) => json!({ "do": command, "args": a }),
             Err(e) => return fail(&e),
         },
-        _ => return fail("usage: herdr-app ls | herdr-app commands | herdr-app status | herdr-app shot [file.png] | herdr-app do <command> [--arg value ... | json]"),
+        _ => return fail("usage: herdr-app ls | herdr-app commands | herdr-app status | herdr-app shot [file.png] | herdr-app do <command> [--arg value ... | json] | herdr-app desktop <operation> [json]"),
     };
     let mut stream = match UnixStream::connect(socket()) {
         Ok(s) => s,
@@ -106,7 +139,7 @@ pub fn client(args: &[String]) -> i32 {
         }
         Err(e) => return fail(&format!("no Herdr window at {}: {e}", socket().display())),
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(35)));
+    let _ = stream.set_read_timeout(Some(reply_timeout(&cmd) + Duration::from_secs(5)));
     let mut line = String::new();
     if stream.write_all(format!("{cmd}\n").as_bytes()).is_err() || BufReader::new(&stream).read_line(&mut line).is_err() {
         return fail("the window hung up");
@@ -124,6 +157,12 @@ pub fn client(args: &[String]) -> i32 {
         println!("{}", serde_json::to_string_pretty(&reply).unwrap_or_default());
     }
     if reply.get("error").is_some() { 1 } else { 0 }
+}
+
+fn inherit_desktop_target(op: &str, fields: &mut serde_json::Map<String, Value>) {
+    if matches!(op, "list" | "open") { return; }
+    if let Ok(pane) = std::env::var("HERDR_DESKTOP") { fields.entry("pane").or_insert(json!(pane)); }
+    if op != "attach" && let Ok(token) = std::env::var("HERDR_DESKTOP_TOKEN") { fields.entry("token").or_insert(json!(token)); }
 }
 
 /// `--name api --argv '["pi"]'` (values that parse as JSON are JSON), or one JSON object.
@@ -146,8 +185,12 @@ fn parse_args(rest: &[String]) -> Result<Value, String> {
 }
 
 /// Encode before opening the destination: GPU errors must not truncate a good shot.
-pub fn save_shot(window: &gpui::Window, path: &std::path::Path) -> anyhow::Result<()> {
-    let image = window.render_to_image()?;
+pub fn save_shot<C: gpui::AppContext>(
+    window: gpui::AnyWindowHandle,
+    cx: &mut C,
+    path: &std::path::Path,
+) -> anyhow::Result<()> {
+    let image = window.render_current_to_image(cx)?;
     let mut bytes = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut bytes, image.width(), image.height());
@@ -180,6 +223,12 @@ fn fail(message: &str) -> i32 {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flag_values_that_parse_as_json_are_json() {
+        let args: Vec<String> = ["--name", "eng-123", "--focus", "false", "--argv", r#"["claude"]"#].map(String::from).into();
+        assert_eq!(parse_args(&args).unwrap(), json!({ "name": "eng-123", "focus": false, "argv": ["claude"] }));
+    }
 
     #[test]
     fn a_second_launch_raises_the_running_window() {
