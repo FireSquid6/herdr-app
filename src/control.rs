@@ -4,7 +4,7 @@
 
 use crate::mods::{self, Request};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(windows)]
@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 fn reply_timeout(cmd: &Value) -> Duration {
-    if cmd.get("browser").is_some() {
+    if cmd.get("browser").is_some() || cmd.get("desktop").is_some() {
         return Duration::from_secs(90);
     }
     if cmd.get("shot").is_some() {
@@ -56,7 +56,8 @@ pub fn listen(tx: async_channel::Sender<Request>) {
 
 fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
     let mut line = String::new();
-    if BufReader::new(&stream).read_line(&mut line).is_err() {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    if BufReader::new((&stream).take(2 << 20)).read_line(&mut line).is_err() || !line.ends_with('\n') {
         return;
     }
     let reply = match serde_json::from_str::<Value>(&line) {
@@ -108,11 +109,25 @@ pub fn client(args: &[String]) -> i32 {
         [verb] if verb == "status" => json!({ "status": true }),
         [verb] if verb == "ls" => json!({ "ls": true }),
         [verb, message] if verb == "feedback" => json!({ "do": "app.feedback", "args": { "message": message, "from": "agent" } }),
+        [verb, operation, rest @ ..] if verb == "desktop" => match parse_args(rest) {
+            Ok(Value::Object(mut fields)) => {
+                fields.insert("op".into(), json!(operation));
+                inherit_desktop_target(operation, &mut fields);
+                json!({"desktop":fields})
+            }
+            Ok(Value::Null) => {
+                let mut fields = serde_json::Map::from_iter([("op".into(), json!(operation))]);
+                inherit_desktop_target(operation, &mut fields);
+                json!({"desktop":fields})
+            }
+            Ok(_) => return fail("desktop arguments must be an object"),
+            Err(error) => return fail(&error),
+        },
         [verb, command, rest @ ..] if verb == "do" => match parse_args(rest) {
             Ok(a) => json!({ "do": command, "args": a }),
             Err(e) => return fail(&e),
         },
-        _ => return fail("usage: herdr-app ls | herdr-app commands | herdr-app status | herdr-app shot [file.png] | herdr-app do <command> [--arg value ... | json]"),
+        _ => return fail("usage: herdr-app ls | herdr-app commands | herdr-app status | herdr-app shot [file.png] | herdr-app do <command> [--arg value ... | json] | herdr-app desktop <operation> [json]"),
     };
     let mut stream = match UnixStream::connect(socket()) {
         Ok(s) => s,
@@ -142,6 +157,12 @@ pub fn client(args: &[String]) -> i32 {
         println!("{}", serde_json::to_string_pretty(&reply).unwrap_or_default());
     }
     if reply.get("error").is_some() { 1 } else { 0 }
+}
+
+fn inherit_desktop_target(op: &str, fields: &mut serde_json::Map<String, Value>) {
+    if matches!(op, "list" | "open") { return; }
+    if let Ok(pane) = std::env::var("HERDR_DESKTOP") { fields.entry("pane").or_insert(json!(pane)); }
+    if op != "attach" && let Ok(token) = std::env::var("HERDR_DESKTOP_TOKEN") { fields.entry("token").or_insert(json!(token)); }
 }
 
 /// `--name api --argv '["pi"]'` (values that parse as JSON are JSON), or one JSON object.

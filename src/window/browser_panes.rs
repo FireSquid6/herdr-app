@@ -84,7 +84,7 @@ impl AppWindow {
 
     #[cfg(all(feature = "browser", target_os = "linux"))]
     fn browser_peer(&self, machine: Option<&str>) -> Option<String> {
-        self.documents.get(machine?)?.browser_peer.clone()
+        self.documents.get(machine?)?.network_peer.clone()
     }
 
     #[cfg(all(feature = "browser", target_os = "linux"))]

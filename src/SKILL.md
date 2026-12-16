@@ -274,6 +274,29 @@ older than 0.1.13, Herdr also ends hidden children when closing. `terminal.kill`
 always follows the sub-agent tree. Both walks stop at children with a pane or a
 `herdr.space` label. Core still applies parent-lifetime rules to every exit.
 
+## Private desktop panes
+
+Use **+ → Desktop**, the pane split menu, or `hc desktop open --place right`.
+`herdr-app do desktop.new '{"place":"down"}'` opens the same kind of pane;
+`hc desktop open` also grants the creating agent control. Existing panes need
+approval (`hc desktop attach --pane P --agent NAME --mode observe|control`).
+Use `hc --skill` for examples and `hc desktop --help` for available operations.
+The app's socket accepts `herdr-app desktop OP '{"pane":"P","params":{…}}'`
+with the same explicit target and `HERDR_DESKTOP_TOKEN` grant as `hc desktop`.
+
+The pane starts in Observe. Only the person can take exclusive control, and
+switching away or losing window focus releases held input. Ctrl+Shift+Escape
+revokes access while the pane has keyboard focus. Keyboard shortcuts and
+clipboard operations are guest-only when forwarded; there is no host input
+injection. Hiding or quitting preserves the workspace. Close and Restart
+require confirmation and destroy its private files. If a synced layout removed
+an owned pane, `desktop.recover {id, space}` places the recorded workspace back
+on its original machine. It never adopts anything from `adm list`.
+
+Requires an optional compatible ADM runtime; independent of CEF. Remote
+spaces require the original paired peer and its explicit worker opt-in. The
+workspace isolates the display and clipboard, not the host files or network.
+
 ## Customize layouts, keys, or mods
 
 First read `~/.config/herdr-app/AGENTS.md` (or `$HERDR_APP_HOME/AGENTS.md` if

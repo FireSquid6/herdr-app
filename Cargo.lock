@@ -3718,6 +3718,7 @@ dependencies = [
  "base64 0.22.1",
  "cef",
  "fancy-regex 0.19.2",
+ "getrandom 0.4.3",
  "ghostty-sys",
  "gpui-base",
  "gpui-pre",
