@@ -4,7 +4,7 @@
   inputs.self.submodules = true;
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c";
   inputs.herdr-core = {
-    url = "git+https://github.com/FireSquid6/herdr-core?rev=664dcd47396e9a7d614f03fc9305c56c6efca1a3&shallow=1&submodules=1";
+    url = "git+https://github.com/FireSquid6/herdr-core?rev=39edb4a006f0c3d07305c1fb807f9d8fd8e6da87&shallow=1&submodules=1";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 

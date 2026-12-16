@@ -7,17 +7,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1797443165,
-        "narHash": "sha256-izobN6tiGaxDQszptosMUKpdCjZKtLMOLdPvfi9Q2gU=",
+        "lastModified": 1797443865,
+        "narHash": "sha256-1ojCcdto1MSIsWxKTq/Oc0wJtTW7OSP/L1aB1aM9Y+Y=",
         "ref": "refs/heads/master",
-        "rev": "664dcd47396e9a7d614f03fc9305c56c6efca1a3",
+        "rev": "39edb4a006f0c3d07305c1fb807f9d8fd8e6da87",
         "shallow": true,
         "submodules": true,
         "type": "git",
         "url": "https://github.com/FireSquid6/herdr-core"
       },
       "original": {
-        "rev": "664dcd47396e9a7d614f03fc9305c56c6efca1a3",
+        "rev": "39edb4a006f0c3d07305c1fb807f9d8fd8e6da87",
         "shallow": true,
         "submodules": true,
         "type": "git",
