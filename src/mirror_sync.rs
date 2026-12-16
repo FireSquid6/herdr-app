@@ -8,8 +8,7 @@ use std::{sync::mpsc, time::Duration};
 
 #[derive(Default)]
 pub struct Slot {
-    #[cfg(all(feature = "browser", target_os = "linux"))]
-    pub browser_peer: Option<String>,
+    pub network_peer: Option<String>,
     pub document: Option<Document>,
     pub version: u64,
     pub available: bool,

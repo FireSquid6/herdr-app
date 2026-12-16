@@ -28,6 +28,8 @@ const fn cmd(name: &'static str, args: &'static [Arg], about: &'static str) -> C
 }
 
 pub const COMMANDS: &[Command] = &[
+    cmd("desktop.new", &[opt("place"), opt("space"), opt("pane"), opt("width"), opt("height")], "Open a private ADM desktop in a tab (default) or split (right or down)."),
+    cmd("desktop.recover", &[req("id"), opt("place"), opt("space"), opt("pane")], "Place a previously owned Desktop that is missing from your layout; never opens a new session."),
     // Browser commands stay discoverable on builds without the optional runtime.
     cmd("browser.tab.new", &[opt("pane"), opt("url")], "Create and select a browser tab; defaults to the configured homepage."),
     cmd("browser.tab.select", &[opt("pane"), req("tab")], "Select a browser tab without recreating its page."),

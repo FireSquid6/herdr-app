@@ -43,6 +43,7 @@ function items(p, git, direction) {
           [`‹ Back · Split ${direction}`, "split.back", {}],
           ["Terminal", "pane.split", { direction, pane: tg.pane }],
           ["Browser", "browser.new", { place: direction, pane: tg.pane }, owner?.machine ? "Remote" : "", false],
+          ["Desktop", "desktop.new", { place: direction, pane: tg.pane }, owner?.machine ? "Remote" : "", false],
         ];
       }
       return [
@@ -146,7 +147,7 @@ function formatShortcut(keys, mac) {
 function shortcut(name, args) {
   const k = keys().find((b) => {
     if (b.section !== "global") return false;
-    if (name === "pane.split" || (name === "browser.new" && args.place)) {
+    if (name === "pane.split" || ((name === "browser.new" || name === "desktop.new") && args.place)) {
       // browser.new:right fills URL, not place. Split browser bindings need
       // typed args; a plain browser.new opens a tab, so must not hint here.
       if (name === "pane.split" && b.action === `pane.split:${args.direction}`) return true;

@@ -11,6 +11,7 @@ mod browser_tabs;
 mod commands;
 mod control;
 mod core_bin;
+mod desktop;
 mod files;
 mod hc;
 mod keys;
@@ -110,6 +111,13 @@ fn prepare_wsl_check() -> Result<(), String> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == "desktop-worker") && args.len() == 2 {
+        if let Err(error) = desktop::run_worker() {
+            eprintln!("desktop worker: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // CEF helpers must run before the normal CLI, logging or any GPUI setup.
     #[cfg(all(feature = "browser", target_os = "linux"))]
     if let Some(code) = browser::execute_helper(&args) {
@@ -157,7 +165,7 @@ fn main() {
         herdr_shell::host::main_with_components(browser_chrome::components());
         return;
     }
-    if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "feedback" | "shot")) {
+    if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "feedback" | "shot" | "desktop")) {
         std::process::exit(control::client(&args[1..]));
     }
     // Anything else from a shell answers in the shell; only a bare launch opens the window.

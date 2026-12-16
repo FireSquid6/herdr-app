@@ -1114,6 +1114,22 @@ herdr-app commands    # every command and its arguments
 `herdr-app do` prints what the command made (`{ "space", "tab",
 "terminal" }`, `{ "pane", "terminal" }`) or `{ "error": "..." }` and exits 1.
 
+### Private desktop panes (optional ADM)
+
+- `desktop.new {place?: "tab" | "right" | "down", space?, pane?, width?, height?}`
+  opens a private desktop. The **+ → Desktop** and split menus use it. For
+  agent automation use `hc desktop open` to get a creator grant, or request
+  approval with `hc desktop attach`. See `hc --skill` and `hc desktop --help`.
+- `desktop.recover {id, space?, place?, pane?}` places an unplaced desktop from
+  this app's private ownership ledger back on its original machine. No session
+  ID or token is in the synced layout. It does not create a workspace or adopt
+  one from another app. Use `hc desktop list` to find the pane ID.
+- When a person takes over, only that pane receives their input and agent
+  mutations stop. Closing or restarting destroys its private files and asks
+  for confirmation; hiding or quitting does not. Desktop panes work without
+  the browser feature. Unsupported local runtimes and unavailable paired
+  peers fail closed; an app launch can access host files and the network.
+
 ## The person: `settings.json`
 
 What's about the user, never a look:

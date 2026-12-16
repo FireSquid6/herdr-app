@@ -10,6 +10,7 @@ mod browser_panes;
 mod browser_agent;
 #[cfg(all(feature = "browser", target_os = "linux"))]
 mod browser_profiles;
+mod desktop_panes;
 mod corners;
 mod floats;
 mod movable;
@@ -603,6 +604,7 @@ pub struct AppWindow {
     closing_terminals: HashMap<String, bool>,
     pending_terminals: std::collections::BTreeMap<String, PendingTerminalChange>,
     /// Each machine owns a document; the empty key is this core.
+    desktops: desktop_panes::Desktops,
     documents: std::collections::BTreeMap<String, crate::mirror_sync::Slot>,
     initial_view: Option<crate::mirror::View>,
     pointer: Point<Pixels>,
@@ -735,6 +737,7 @@ impl AppWindow {
             changing_terminals: HashSet::new(),
             closing_terminals: HashMap::new(),
             pending_terminals: Default::default(),
+            desktops: Default::default(),
             documents: {
                 let mut local = crate::mirror_sync::Slot::default();
                 local.connection(true, None, None);
@@ -1838,6 +1841,7 @@ impl AppWindow {
         self.refresh_link_handlers();
         self.model.order_spaces();
         self.discard_stale_browsers(window, cx);
+        self.sync_desktops(window, cx);
         let (model, live) = (&self.model, &self.live);
         self.swapped.retain(|p, a| model.address_of(p).is_some() && live.contains_key(a));
         let (mut terms, mods_visible) = self.visible();
@@ -2151,7 +2155,7 @@ impl AppWindow {
         if let Some(browser) = self.browsers.get(pane) {
             return Some(browser.view.read(cx).focus_handle(cx));
         }
-        self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx))
+        self.desktop_focus(pane).or_else(|| self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx)))
     }
 
     fn view_mod(&self, name: &str) -> Option<&Found> {
@@ -2269,6 +2273,10 @@ impl AppWindow {
                     let zoomed = ctx.zoomed.as_deref() == Some(p.id.as_str());
                     if let Some(Content::Browser { url, .. }) = p.content() {
                         panes.push(json!({"pane":p.id,"terminal":null,"browser":true,"url":url,"tab":ctx.id,"title":url,"focused":focused,"zoomed":zoomed,"movable":self.pane_movable(&p.id)}));
+                        continue;
+                    }
+                    if matches!(p.content(), Some(Content::Desktop { desktop: true })) {
+                        panes.push(json!({"pane":p.id,"terminal":null,"tab":ctx.id,"title":"Desktop","name":p.title,"focused":focused,"zoomed":zoomed,"movable":self.pane_movable(&p.id)}));
                         continue;
                     }
                     // A mod pane: what it shows, no terminal.
@@ -2532,12 +2540,9 @@ impl AppWindow {
                     _ => format!("{name} is {state}"),
                 }));
                 let slot = self.documents.entry(name.to_owned()).or_default();
-                #[cfg(all(feature = "browser", target_os = "linux"))]
-                {
-                    let peer = machine["id"].as_str().filter(|id| !id.is_empty() && machine["network"] == true).map(str::to_owned);
-                    changed |= slot.browser_peer != peer;
-                    slot.browser_peer = peer;
-                }
+                let peer = machine["id"].as_str().filter(|id| !id.is_empty() && machine["network"] == true).map(str::to_owned);
+                changed |= slot.network_peer != peer;
+                slot.network_peer = peer;
                 slot.connection(state == "connected", machine["since_ms"].as_u64(), reason);
                 slot.legacy_child_lifetime = crate::hc::legacy_child_lifetime(&machine["version"]);
             }
@@ -3604,6 +3609,9 @@ impl AppWindow {
             && let Some(space) = Self::arg(&args, "id").and_then(|id| self.model.space_of(id))
             && let Err(error) = self.require_document(space.machine.as_deref())
         { return json!({"error":error}); }
+        if let Some(result) = self.desktop_close_guard(name, &args, person, window, cx) {
+            return result;
+        }
         match self.prepare_launch(name, &args, person, window) {
             Ok(Some(launch)) => {
                 if let Err(error) = self.require_document(launch.machine.as_deref()) {
@@ -3829,6 +3837,11 @@ impl AppWindow {
                         self.model.select_tab(&id);
                     }
                 }
+            }
+            "desktop.new" | "desktop.recover" => {
+                let recover = (name == "desktop.recover").then(|| Self::arg(a, "id")).flatten();
+                let result = self.desktop_new(a, recover, None, window, cx).map_err(|error| format!("{error:#}"));
+                self.answer(result);
             }
             // ---- browser panes (commands remain discoverable without the feature)
             "browser.tab.next" | "browser.tab.prev" |
@@ -4801,6 +4814,12 @@ impl AppWindow {
             Request::Refresh => self.refresh_mods(cx),
             Request::Changed => self.refresh_snapshot_mods(cx),
             Request::Control { mut cmd, reply } => {
+                if let Some(request) = cmd.get_mut("desktop") {
+                    if let Err(error) = self.desktop_ipc(request.take(), reply.clone(), window, cx) {
+                        let _ = reply.send(json!({"error":format!("{error:#}")}));
+                    }
+                    return;
+                }
                 if let Some(request) = cmd.get_mut("browser") {
                     #[cfg(all(feature = "browser", target_os = "linux"))]
                     if let Err(error) = self.browser_agent(request.take(), reply.clone(), window, cx) {
@@ -4905,6 +4924,7 @@ impl AppWindow {
                         let terms: Vec<Value> = c.root.terminals().iter().filter_map(|n| Some(terminal(&n.id, n.terminal()?))).collect();
                         let panes: Vec<Value> = c.root.panes().iter().filter_map(|n| match n.content()? {
                             Content::Browser { url, tabs } => Some(json!({ "pane": n.id, "browser": true, "url": url, "browser_tabs": tabs, "browser_state": crate::browser_chrome::state(&n.id) })),
+                            Content::Desktop { desktop: true } => Some(json!({ "pane": n.id, "desktop": true })),
                             Content::Mod { name, props } => Some(json!({ "pane": n.id, "mod": name, "props": props })),
                             Content::Terminal { terminal: address } => Some(terminal(&n.id, address)),
                             _ => None,
@@ -5491,6 +5511,7 @@ impl AppWindow {
             },
             Content::Mod { .. } => self.render_slot(&n.id, cx),
             Content::Browser { .. } => self.render_browser(&n.id, cx),
+            Content::Desktop { .. } => self.render_desktop(&n.id, cx),
             Content::Agent { .. } => match self.shown_agent() {
                 Some(addr) => match self.agent_view(&n.id, &addr) {
                     Some(t) => div().size_full().child(shown_terminal(&t.view, cx)).into_any_element(),

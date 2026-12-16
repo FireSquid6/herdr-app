@@ -22,6 +22,8 @@ pub enum Content {
         #[serde(default, skip_serializing_if = "crate::browser_tabs::BrowserTabs::is_empty")]
         tabs: crate::browser_tabs::BrowserTabs,
     },
+    /// Ownership is stored privately by the app, not in synced layout documents.
+    Desktop { desktop: bool },
     Mod {
         #[serde(rename = "mod")]
         name: String,
@@ -745,7 +747,7 @@ impl Node {
 
     /// A pane in a tab: a terminal, or a mod beside them (a viewer, a board).
     pub fn is_pane(&self) -> bool {
-        matches!(self.content(), Some(Content::Terminal { .. } | Content::Mod { .. } | Content::Browser { .. }))
+        matches!(self.content(), Some(Content::Terminal { .. } | Content::Mod { .. } | Content::Browser { .. } | Content::Desktop { desktop: true }))
     }
 
     pub fn closable(&self) -> bool {
