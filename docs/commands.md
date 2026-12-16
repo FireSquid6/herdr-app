@@ -80,6 +80,7 @@ Open a browser pane (Linux browser feature only): place tab (default), right or 
 | `place` | no |
 | `space` | no |
 | `pane` | no |
+| `profile` | no |
 
 ## `browser.navigate`
 

@@ -35,7 +35,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("browser.tab.prev", &[opt("pane")], "Select the previous browser tab in strip order, wrapping to the last."),
     cmd("browser.tab.close", &[opt("pane"), opt("tab")], "Close a browser tab (selected by default); the last closes its pane."),
     cmd("browser.tab.move", &[opt("pane"), req("tab"), req("index")], "Move a browser tab to a zero-based index within its pane."),
-    cmd("browser.new", &[opt("url"), opt("place"), opt("space"), opt("pane")], "Open a browser pane (Linux browser feature only): place tab (default), right or down. URL defaults to browser_url; remote spaces require a paired Herdr Network browser worker."),
+    cmd("browser.new", &[opt("url"), opt("place"), opt("space"), opt("pane"), opt("profile")], "Open a browser pane (Linux browser feature only): place tab (default), right or down. URL defaults to browser_url; remote spaces require a paired Herdr Network browser worker."),
     cmd("browser.navigate", &[req("url"), opt("pane")], "Navigate a browser pane (default: focused) to a URL or search using browser_search."),
     cmd("browser.back", &[opt("pane")], "Go back in the browser pane's live session."),
     cmd("browser.forward", &[opt("pane")], "Go forward in the browser pane's live session."),

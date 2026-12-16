@@ -70,6 +70,10 @@ fn session_id() -> Result<String> {
 
 #[derive(serde::Deserialize)]
 struct Update {
+    #[serde(default)]
+    origin_epoch: u64,
+    #[serde(default)]
+    automation: Value,
     title: String,
     url: String,
     width: u32,
@@ -116,40 +120,49 @@ fn dimensions(width: f32, height: f32) -> (u32, u32) {
     )
 }
 
+struct Automation {
+    // Exactly one exchange is in flight. None means its reply belongs to us.
+    request: Option<Value>,
+    reply: mpsc::Sender<Value>,
+}
+
 // Each tab owns one worker. Dropping its sender queues close *after* any in-flight RPC.
 pub(super) struct Viewer {
+    pub(super) origin_epoch: u64,
     requests: mpsc::Sender<Value>,
     replies: mpsc::Receiver<Result<Update>>,
     events: Vec<Value>,
+    automation: Option<Automation>,
 }
 
 impl Viewer {
     fn open(route: Route, url: &str, width: u32, height: u32) -> Result<Self> {
         let session = session_id()?;
-        let (requests, incoming) = mpsc::channel();
+        let (requests, incoming) = mpsc::channel::<Value>();
         let (send, replies) = mpsc::channel();
         std::thread::Builder::new()
             .name("remote-browser".into())
             .spawn(move || {
                 let mut decoder = None;
                 loop {
-                    // No polls while hidden. Suspend OSR and keep the tab's lease alive.
-                    let request = match incoming.recv_timeout(std::time::Duration::from_secs(20)) {
-                        Ok(request) => request,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            let pause =
-                                json!({"op":"poll","width":width,"height":height,"hidden":true});
-                            if let Err(error) = route.exchange(&session, pause) {
-                                let _ = send.send(Err(error));
-                                break;
+                    // Lease and cancellation polls never consume a slot in the frame pipeline.
+                    let (request, maintenance) =
+                        match incoming.recv_timeout(std::time::Duration::from_secs(20)) {
+                            Ok(request) => {
+                                let cancel = request["automation"] == "cancel";
+                                (request, cancel)
                             }
-                            continue;
-                        }
-                    };
-                    let update = route
-                        .exchange(&session, request)
-                        .and_then(|reply| Update::decode(reply, &mut decoder));
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(mpsc::RecvTimeoutError::Timeout) => (
+                                json!({"op":"poll","width":width,"height":height,"hidden":true}),
+                                true,
+                            ),
+                        };
+                    let reply = route.exchange(&session, request);
+                    if maintenance && reply.is_ok() {
+                        continue;
+                    }
+                    let update = reply.and_then(|reply| Update::decode(reply, &mut decoder));
                     let failed = update.is_err();
                     if send.send(update).is_err() || failed {
                         break;
@@ -159,9 +172,11 @@ impl Viewer {
             })?;
         requests.send(json!({"op":"open","width":width,"height":height,"url":url}))?;
         Ok(Self {
+            origin_epoch: 0,
             requests,
             replies,
             events: Vec::new(),
+            automation: None,
         })
     }
 
@@ -174,22 +189,91 @@ impl Viewer {
         }
     }
 
-    fn poll(&mut self, width: u32, height: u32) -> Result<Option<Update>> {
+    pub(super) fn automate(&mut self, request: Value, reply: mpsc::Sender<Value>) -> Result<()> {
+        ensure!(self.automation.is_none(), "Remote browser automation busy");
+        // Reserve space for the poll envelope. Never batch a command with UI events.
+        ensure!(
+            request.is_object() && serde_json::to_vec(&request)?.len() <= 256 * 1024 - 256,
+            "Invalid or oversized remote automation request"
+        );
+        self.automation = Some(Automation {
+            request: Some(request),
+            reply,
+        });
+        Ok(())
+    }
+
+    pub(super) fn cancel_automation(&mut self) {
+        self.finish(json!({"error":"Remote automation cancelled"}));
+        // Revoking the last hidden grant also stops background ticks.
+        let _ = self
+            .requests
+            .send(json!({"op":"poll","width":2,"height":2,"hidden":true,"automation":"cancel"}));
+    }
+
+    fn finish(&mut self, result: Value) {
+        if let Some(pending) = self.automation.take() {
+            let _ = pending.reply.send(result);
+        }
+    }
+
+    pub(super) fn background(&mut self) -> Result<Option<(String, String)>> {
+        if self.automation.is_none() {
+            return Ok(None);
+        }
+        Ok(self.poll(None)?.map(|update| (update.url, update.title)))
+    }
+
+    fn poll(&mut self, size: Option<(u32, u32)>) -> Result<Option<Update>> {
+        let result = self.exchange(size);
+        if let Err(error) = &result {
+            self.finish(json!({"error":format!("Remote browser disconnected: {error}")}));
+        }
+        result
+    }
+
+    fn exchange(&mut self, size: Option<(u32, u32)>) -> Result<Option<Update>> {
         let mut update = match self.replies.try_recv() {
-            Ok(reply) => Some(reply?),
+            Ok(reply) => reply?,
             Err(mpsc::TryRecvError::Empty) => return Ok(None),
             Err(mpsc::TryRecvError::Disconnected) => return Err(anyhow!("Remote viewer stopped")),
         };
-        if self.events.iter().any(|e| e["type"] == "navigate") {
-            update = None;
+        self.origin_epoch = update.origin_epoch;
+        if self
+            .automation
+            .as_ref()
+            .is_some_and(|pending| pending.request.is_none())
+            && update.automation != "pending"
+        {
+            self.finish(if update.automation.is_object() {
+                update.automation.take()
+            } else {
+                json!({"error":"Remote worker did not acknowledge automation"})
+            });
         }
-        // The worker accepts at most 256 events per request.
-        let events: Vec<_> = self.events.drain(..self.events.len().min(256)).collect();
+        let (width, height) = size.unwrap_or((update.width, update.height));
+        let mut poll = json!({"op":"poll","width":width,"height":height,"hidden":size.is_none()});
+        let navigating = self.events.iter().any(|e| e["type"] == "navigate");
+        if let Some(pending) = &mut self.automation {
+            poll["automation"] = pending.request.take().unwrap_or_else(|| json!("poll"));
+        } else if size.is_some() {
+            // The worker accepts at most 256 events per request.
+            poll["events"] =
+                Value::Array(self.events.drain(..self.events.len().min(256)).collect());
+        }
         self.requests
-            .send(json!({"op":"poll","width":width,"height":height,"events":events}))?;
-        Ok(update)
+            .send(poll)
+            .map_err(|_| anyhow!("Remote viewer stopped"))?;
+        Ok((!navigating).then_some(update))
     }
 }
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.finish(json!({"error":"Remote browser closed"}));
+    }
+}
+
 impl BrowserPane {
     pub(super) fn remote_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.visible || self.url == "about:blank" || self.error.is_some() {
@@ -201,7 +285,7 @@ impl BrowserPane {
         }
         let (width, height) = dimensions(size.width.into(), size.height.into());
         let result = match &mut self.viewer {
-            Some(viewer) => viewer.poll(width, height),
+            Some(viewer) => viewer.poll(Some((width, height))),
             None => Route::new(&self.options)
                 .and_then(|route| Viewer::open(route, &self.url, width, height))
                 .map(|viewer| {
@@ -331,6 +415,104 @@ impl BrowserPane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_viewer() -> (Viewer, mpsc::Receiver<Value>, mpsc::Sender<Result<Update>>) {
+        let (requests, polls) = mpsc::channel();
+        let (send, replies) = mpsc::channel();
+        let viewer = Viewer {
+            origin_epoch: 1,
+            requests,
+            replies,
+            events: vec![],
+            automation: None,
+        };
+        (viewer, polls, send)
+    }
+
+    #[test]
+    fn hidden_automation_ignores_cancelled_replies() -> Result<()> {
+        let (mut viewer, polls, send) = test_viewer();
+        let update = |result: Value| {
+            let update = serde_json::from_value(json!({
+                "title":"Page","url":"https://example.org","width":800,"height":600,
+                "automation":result
+            }))
+            .unwrap();
+            send.send(Ok(update)).unwrap();
+        };
+
+        update(Value::Null);
+        assert!(viewer.background()?.is_none());
+        assert!(polls.try_recv().is_err());
+
+        let (reply, results) = mpsc::channel();
+        let command = json!({"op":"snapshot","origin":"https://example.org"});
+        viewer.automate(command.clone(), reply.clone())?;
+        assert!(viewer.automate(command.clone(), reply.clone()).is_err());
+        assert_eq!(
+            viewer.background()?,
+            Some(("https://example.org".into(), "Page".into()))
+        );
+        let start = polls.try_recv()?;
+        assert_eq!(start["hidden"], true);
+        assert_eq!(start["automation"], command);
+
+        update(json!("pending"));
+        viewer.background()?;
+        let poll = polls.try_recv()?;
+        assert_eq!(poll["automation"], "poll");
+
+        viewer.cancel_automation();
+        assert_eq!(polls.try_recv()?["automation"], "cancel");
+        assert!(results.try_recv()?["error"].is_string());
+        viewer.automate(command.clone(), reply.clone())?;
+        update(json!({"stale":true}));
+        viewer.background()?;
+        let replacement = polls.try_recv()?;
+        assert_eq!(replacement["automation"], command);
+        assert!(results.try_recv().is_err());
+
+        update(json!({"done":true}));
+        viewer.background()?;
+        assert_eq!(results.try_recv()?, json!({"done":true}));
+
+        viewer.automate(command, reply)?;
+        drop(send);
+        assert!(viewer.background().is_err());
+        assert!(results.try_recv()?["error"].is_string());
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_worker_and_drop_fail_closed() -> Result<()> {
+        let (mut viewer, polls, send) = test_viewer();
+        let (reply, results) = mpsc::channel();
+        let command = json!({"op":"snapshot","origin":"https://example.org"});
+        assert!(
+            viewer
+                .automate(
+                    json!({"op":"eval","expression":"x".repeat(256 * 1024)}),
+                    reply.clone()
+                )
+                .is_err()
+        );
+        viewer.automate(command.clone(), reply.clone())?;
+        for _ in 0..2 {
+            send.send(Ok(serde_json::from_value(json!({
+                "title":"Page","url":"https://example.org","width":800,"height":600
+            }))?))
+            .unwrap();
+            viewer.poll(Some((800, 600)))?;
+        }
+        assert_eq!(polls.try_recv()?["automation"], command);
+        assert!(polls.try_recv()?.get("automation").is_none());
+        assert!(results.try_recv()?["error"].is_string());
+
+        viewer.automate(command, reply)?;
+        drop(viewer);
+        assert!(results.try_recv()?["error"].is_string());
+        Ok(())
+    }
 
     #[gpui::test]
     fn tabs_open_only_when_visible_and_close_independently(cx: &mut gpui::TestAppContext) {

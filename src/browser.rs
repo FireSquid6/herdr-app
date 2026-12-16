@@ -1,6 +1,7 @@
 //! Experimental Linux Wayland CPU/offscreen browser. Sandbox settings remain on;
 //! this module is not a claim of a completed runtime sandbox/performance audit.
 mod arguments;
+mod automation;
 mod bridge;
 mod clipboard_shuttle;
 pub(crate) mod codec;
@@ -416,6 +417,23 @@ pub fn disconnect(workspace: &str) {
     });
 }
 
+pub(crate) fn web_origin(raw: &str) -> anyhow::Result<String> {
+    anyhow::ensure!(raw.len() <= 8192 && !raw.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\'), "Invalid browser URL");
+    let url = gpui::http_client::Url::parse(raw)?;
+    anyhow::ensure!(matches!(url.scheme(), "https" | "http") && raw.starts_with(&format!("{}://",url.scheme())) && url.has_host() && url.username().is_empty() && url.password().is_none(), "Expected HTTP(S) URL without credentials");
+    Ok(url.origin().ascii_serialization())
+}
+
+fn memory_key(pane: &str) -> PathBuf {
+    policy::profile_path(std::path::Path::new("memory"), pane)
+}
+
+fn release_memory_context(pane: &str) {
+    STATE.with_borrow_mut(|state| {
+        if let Some(state) = state { state.contexts.remove(&memory_key(pane)); }
+    });
+}
+
 fn create_page(
     options: &BrowserOptions,
     shared: Arc<bridge::Callbacks>,
@@ -447,19 +465,17 @@ fn create_page(
         }) {
             return Ok(None);
         }
-        let path = policy::profile_path(&root, &options.workspace);
+        let memory = options.tabs.ephemeral;
+        let path = if memory { memory_key(&options.pane) } else { policy::profile_path(&root, &options.workspace) };
         if !state.contexts.contains_key(&path) {
-            std::fs::create_dir_all(&path)?;
-            anyhow::ensure!(
-                path.canonicalize()? == path,
-                "workspace profile must not be a symlink"
-            );
-            let settings = cef::RequestContextSettings {
-                cache_path: path.to_string_lossy().as_ref().into(),
-                persist_session_cookies: 1,
-                ..Default::default()
-            };
-            tracing::info!(workspace = %options.workspace, "creating persistent local workspace request context");
+            let mut settings = cef::RequestContextSettings::default();
+            if !memory {
+                std::fs::create_dir_all(&path)?;
+                anyhow::ensure!(path.canonicalize()? == path, "workspace profile must not be a symlink");
+                settings.cache_path = path.to_string_lossy().as_ref().into();
+                settings.persist_session_cookies = 1;
+            }
+            tracing::info!(workspace = %options.workspace, memory, "creating local browser request context");
             let ready = Arc::new(AtomicBool::new(false));
             let mut handler = bridge::WorkspaceContext::new(ready.clone());
             let context = cef::request_context_create_context(Some(&settings), Some(&mut handler))

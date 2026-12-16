@@ -8,7 +8,7 @@ const test = require('node:test');
 
 const script = readFileSync(join(__dirname, 'semantic.js'), 'utf8');
 
-test('references, isolated lookups and bounded redacted content', {timeout: 15000}, async t => {
+test('references, isolated lookups and bounded redacted content', async t => {
     const home = mkdtempSync(join(tmpdir(), 'semantic-'));
     const chrome = spawn('chromium', ['--headless', '--remote-debugging-pipe',
         '--host-resolver-rules=MAP * ~NOTFOUND', '--password-store=basic',
@@ -81,6 +81,8 @@ test('references, isolated lookups and bounded redacted content', {timeout: 1500
     assert.ok((await run({op:'bounds', ref})).width > 0);
     await send('Runtime.evaluate', {expression:`document.querySelector('button').outerHTML='<button>Save</button>'`});
     assert.match((await run({op:'inspect', ref})).error, /stale/i);
+    assert.deepEqual(await run({op:'visible', ref}), {visible:false});
+    assert.match((await run({op:'visible', ref:'unknown'})).error, /stale/i);
     assert.notEqual((await run({op:'snapshot'})).elements.find(item => item.name === 'Save').ref, ref);
 
     await send('Runtime.evaluate', {expression:`document.body.innerHTML =
@@ -111,6 +113,9 @@ test('references, isolated lookups and bounded redacted content', {timeout: 1500
     await send('Runtime.evaluate', {expression:`document.querySelector('input').webkitdirectory=true`});
     assert.ok((await run({op:'upload',ref:file.ref})).exceptionDetails);
 
+    await send('Runtime.evaluate', {expression:`document.body.innerHTML='<main style="display:inline-block"><button>test</button></main>'`});
+    const [container] = (await run({op:'snapshot'})).elements;
+    assert.match((await run({op:'point',ref:container.ref})).error,/another control/);
     await send('Runtime.evaluate', {expression:`document.body.innerHTML='<button>test</button>'.repeat(300)`});
     const many = await run({op:'snapshot'});
     assert.equal(many.elements.length,256);

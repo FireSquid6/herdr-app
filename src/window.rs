@@ -7,6 +7,8 @@
 use crate::hc::Core;
 mod browser_panes;
 #[cfg(all(feature = "browser", target_os = "linux"))]
+mod browser_agent;
+#[cfg(all(feature = "browser", target_os = "linux"))]
 mod browser_profiles;
 mod corners;
 mod floats;
@@ -4798,7 +4800,19 @@ impl AppWindow {
             Request::WithdrawSystemNotification(tag) => cx.dismiss_system_notification(&tag).detach(),
             Request::Refresh => self.refresh_mods(cx),
             Request::Changed => self.refresh_snapshot_mods(cx),
-            Request::Control { cmd, reply } => {
+            Request::Control { mut cmd, reply } => {
+                if let Some(request) = cmd.get_mut("browser") {
+                    #[cfg(all(feature = "browser", target_os = "linux"))]
+                    if let Err(error) = self.browser_agent(request.take(), reply.clone(), window, cx) {
+                        let _ = reply.send(json!({"error":error.to_string()}));
+                    }
+                    #[cfg(not(all(feature = "browser", target_os = "linux")))]
+                    {
+                        let _ = request;
+                        let _ = reply.send(json!({"error":"Browser automation requires the Linux browser build"}));
+                    }
+                    return;
+                }
                 let mut reply = Some(reply);
                 let value = if let Some(name) = cmd.get("do").and_then(Value::as_str) {
                     let args = cmd.get("args").cloned().unwrap_or(Value::Null);

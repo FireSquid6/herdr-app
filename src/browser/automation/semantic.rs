@@ -131,6 +131,31 @@ fn mouse(steps: &mut Vec<Value>, request: &Value, op: &str) -> Result<()> {
 }
 
 fn press(steps: &mut Vec<Value>, key: &str) -> Result<()> {
+    let mut modifiers = 0;
+    let mut key = key;
+    while let Some((modifier, rest)) = key.split_once('+').filter(|_| key != "+") {
+        modifiers |= match modifier.to_ascii_lowercase().as_str() {
+            "alt" => 1,
+            "ctrl" | "control" => 2,
+            "meta" => 4,
+            "shift" => 8,
+            _ => bail!("unsupported modifier"),
+        };
+        key = rest;
+    }
+    if modifiers & 6 != 0 {
+        ensure!(
+            !matches!(
+                key.to_ascii_lowercase().as_str(),
+                "c" | "x" | "v" | "insert"
+            ),
+            "Clipboard shortcuts unavailable"
+        );
+    }
+    ensure!(
+        modifiers & 8 == 0 || !matches!(key, "Insert" | "Delete"),
+        "Clipboard shortcuts unavailable"
+    );
     let key = if key == "Space" { " " } else { key };
     let (code, text) = match key {
         "Backspace" => (8, ""),
@@ -154,8 +179,8 @@ fn press(steps: &mut Vec<Value>, key: &str) -> Result<()> {
     };
     for kind in ["keyDown", "keyUp"] {
         steps.push(json!({"method":"Input.dispatchKeyEvent", "params":{
-            "type":kind, "key":key, "windowsVirtualKeyCode":code,
-            "text":if kind == "keyDown" {text} else {""}
+            "type":kind, "key":key, "windowsVirtualKeyCode":code, "modifiers":modifiers,
+            "text":if kind == "keyDown" && modifiers & 7 == 0 {text} else {""}
         }}));
     }
     Ok(())
@@ -211,6 +236,14 @@ pub(super) fn plan(request: &Value) -> Result<Value> {
 mod tests {
     use super::plan;
     use serde_json::json;
+
+    #[test]
+    fn shortcuts_do_not_type_or_dispatch_clipboard_chords() {
+        let plan_steps = plan(&json!({"op":"press","key":"Ctrl+a"})).unwrap();
+        assert_eq!(plan_steps[0]["params"]["modifiers"], 2);
+        assert_eq!(plan_steps[0]["params"]["text"], "");
+        assert!(plan(&json!({"op":"press","key":"Ctrl+v"})).is_err());
+    }
 
     #[test]
     fn snapshot_uses_main_frame_isolated_context() {

@@ -7,6 +7,7 @@ use crate::browser::{BrowserEvent, BrowserOptions, BrowserPane};
 #[cfg(all(feature = "browser", target_os = "linux"))]
 pub(super) struct BrowserSlot {
     workspace: String,
+    ephemeral: bool,
     machine: Option<String>,
     peer: Option<String>,
     url: String,
@@ -199,13 +200,14 @@ impl AppWindow {
                     continue;
                 }
                 let peer = self.browser_peer(machine.as_deref());
+                let ephemeral = tabs.ephemeral;
                 let options = BrowserOptions {
                     workspace: workspace.clone(), pane: pane.clone(), url: url.clone(), tabs,
                     profile_root: mods::app_dir().join("browser-profiles"), remote: machine.is_some(),
                     remote_machine: peer.clone(), remote_core: peer.as_ref().map(|_| self.core.clone()),
                 };
                 let Some(runtime) = self.runtime.clone() else { continue };
-                if machine.is_none() && !self.local_browser_allowed(&workspace) { continue; }
+                if machine.is_none() && !ephemeral && !self.local_browser_allowed(&workspace) { continue; }
                 let view = cx.new(|cx| BrowserPane::new(options, runtime, window, cx));
                 if let Some(copy) = self.copies.get(&format!("{pane}#browser")) {
                     view.update(cx, |view, cx| view.set_chrome(copy.root.clone(), copy.id, cx));
@@ -239,7 +241,7 @@ impl AppWindow {
                     && !self.overlays.iter().any(|o| o.kind.modal_keys()) {
                     view.read(cx).focus_handle(cx).focus(window, cx);
                 }
-                self.browsers.insert(pane, BrowserSlot { workspace, machine, peer, url, view, _events: events });
+                self.browsers.insert(pane, BrowserSlot { workspace, ephemeral, machine, peer, url, view, _events: events });
             }
         }
         #[cfg(not(all(feature = "browser", target_os = "linux")))]
@@ -430,7 +432,14 @@ impl AppWindow {
                 let machine = owner.machine.clone();
                 self.require_browser_route(machine.as_deref())?;
                 let pane = self.model.fresh_id_on("p", machine.as_deref());
-                let node = Node::block(pane.clone(), Content::Browser { url, tabs: Default::default() });
+                let mut tabs = crate::browser_tabs::BrowserTabs::default();
+                match Self::arg(args, "profile") {
+                    Some("ephemeral") => { tabs.ephemeral = true; tabs.ensure(&url); }
+                    Some("workspace") if machine.is_some() => return Err("Remote tabs require ephemeral profiles".into()),
+                    None | Some("workspace") => {}
+                    _ => return Err("Expected ephemeral or workspace profile".into()),
+                }
+                let node = Node::block(pane.clone(), Content::Browser { url, tabs });
                 if place == "tab" {
                     let tab = self.model.fresh_id_on("tb", machine.as_deref());
                     self.model.add_tab(&space, Tab::with_pane(&tab, "Browser", node));
@@ -566,6 +575,14 @@ impl AppWindow {
         let this = cx.entity().downgrade();
         cx.intercept_keystrokes(move |event, window, cx| {
             let _ = this.update(cx, |this, cx| {
+                let mods = &event.keystroke.modifiers;
+                if event.keystroke.key == "escape" && mods.control && mods.shift && !mods.alt && !mods.platform {
+                    let mut revoked = false;
+                    for slot in this.browsers.values() {
+                        revoked |= slot.view.update(cx, |view,cx| view.revoke_all(cx));
+                    }
+                    if revoked { cx.stop_propagation(); return; }
+                }
                 let keys = &mut this.browser_keys;
                 if keys.pending_focus.take().is_some_and(|focus| !focus.is_focused(window)) {
                     keys.pending.clear();
@@ -599,10 +616,10 @@ impl AppWindow {
 
 #[cfg(all(feature = "browser", target_os = "linux"))]
 impl BrowserSlot {
-    fn belongs_to(&self, model: &Model, pane: &str) -> bool {
+    pub(super) fn belongs_to(&self, model: &Model, pane: &str) -> bool {
         pane_owner(model, pane).is_ok_and(|(space, tab)| {
             space.id == self.workspace && space.machine == self.machine
-                && matches!(tab.root.find(pane).and_then(Node::content), Some(Content::Browser { .. }))
+                && matches!(tab.root.find(pane).and_then(Node::content), Some(Content::Browser { tabs, .. }) if self.ephemeral == tabs.ephemeral)
         })
     }
 }

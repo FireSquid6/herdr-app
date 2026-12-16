@@ -1,5 +1,5 @@
 //! Single-page, newline-delimited remote browser. Only the main thread touches CEF.
-use super::{BrowserOptions, bridge, codec::Encoder, surface};
+use super::{BrowserOptions, automation::Engine, bridge, codec::Encoder, surface};
 use anyhow::{Context, Result, ensure};
 use cef::{ImplBrowser, ImplBrowserHost, ImplFrame};
 use serde::Deserialize;
@@ -16,6 +16,8 @@ use std::{
 
 const TICK: Duration = Duration::from_millis(10);
 const MAX_REQUEST: usize = 256 * 1024;
+const MAX_H264: usize = 4 * 1024 * 1024;
+const MAX_REPLY: usize = MAX_H264 + MAX_REQUEST;
 
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -35,6 +37,7 @@ struct Request {
     hidden: bool,
     #[serde(default)]
     events: Vec<Event>,
+    automation: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -81,15 +84,45 @@ struct Pointer {
     dy: i32,
 }
 
-fn web_url(url: &str) -> bool {
-    url.len() <= 8192
-        && super::policy::allowed_navigation(url)
-        && !url
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
-        && gpui::http_client::Url::parse(url).is_ok_and(|parsed| {
-            parsed.has_host() && parsed.username().is_empty() && parsed.password().is_none()
-        })
+fn check_origin(url: &str, origin: &str) -> Result<()> {
+    ensure!(
+        super::web_origin(url)? == origin,
+        "remote browser origin mismatch"
+    );
+    Ok(())
+}
+
+fn authorize<'a>(current: &str, request: &'a Value) -> Result<&'a str> {
+    let origin = request["origin"]
+        .as_str()
+        .context("missing automation origin")?;
+    check_origin(current, origin)?;
+    let op = request["op"]
+        .as_str()
+        .context("missing automation operation")?;
+    ensure!(
+        op != "upload"
+            && [
+                "path",
+                "paths",
+                "credentials",
+                "username",
+                "password",
+                "headers",
+                "authorization",
+                "cookie"
+            ]
+            .iter()
+            .all(|field| request.get(*field).is_none()),
+        "remote file access and credentials are not allowed"
+    );
+    if op == "navigate" || request.get("url").is_some() {
+        check_origin(
+            request["url"].as_str().context("missing automation URL")?,
+            origin,
+        )?;
+    }
+    Ok(origin)
 }
 
 fn parse(line: &[u8]) -> Result<Request> {
@@ -104,14 +137,24 @@ fn parse(line: &[u8]) -> Result<Request> {
     );
     if let Some(url) = &request.url {
         ensure!(
-            web_url(url) || (request.op == Op::Open && url == "about:blank"),
+            super::web_origin(url).is_ok() || (request.op == Op::Open && url == "about:blank"),
             "invalid browser URL"
+        );
+    }
+    if let Some(action) = &request.automation {
+        ensure!(
+            request.op == Op::Poll
+                && request.events.is_empty()
+                && (action.is_object() || action == "poll" || action == "cancel"),
+            "invalid automation poll"
         );
     }
     ensure!(request.events.len() <= 256, "too many browser events");
     for event in &request.events {
         match event {
-            Event::Navigate { url } => ensure!(web_url(url), "invalid navigation URL"),
+            Event::Navigate { url } => {
+                ensure!(super::web_origin(url).is_ok(), "invalid navigation URL")
+            }
             Event::Key { key, text, .. } => ensure!(
                 key.len() <= 64 && text.as_ref().is_none_or(|s| s.len() <= 4096),
                 "oversized key event"
@@ -177,7 +220,32 @@ impl Drop for Profile {
     }
 }
 
+struct Automation {
+    epoch: u64,
+    origin: String,
+    engine: Engine,
+}
+
+impl Drop for Automation {
+    fn drop(&mut self) {
+        self.engine.cancel();
+    }
+}
+
+fn automation_result(response: &mut Value, result: Result<Value>) {
+    response["automation"] = match result {
+        Ok(value) if value.is_object() => value,
+        Ok(value) => json!({"value":value}),
+        Err(error) => json!({"error":error.to_string()}),
+    };
+    // Core includes the trailing newline in its reply limit.
+    if !serde_json::to_vec(response).is_ok_and(|bytes| bytes.len() < MAX_REPLY) {
+        response["automation"] = json!({"error":"Remote automation result too large"});
+    }
+}
+
 struct Page {
+    automation: Option<Automation>,
     browser: cef::Browser,
     shared: Arc<bridge::Callbacks>,
     url: String,
@@ -224,6 +292,7 @@ impl Page {
             .context("browser host unavailable")?
             .set_focus(1);
         Ok(Self {
+            automation: None,
             browser,
             shared,
             url: url.into(),
@@ -241,15 +310,21 @@ impl Page {
             "browser closed"
         );
         let host = self.browser.host().context("browser host unavailable")?;
+        if request
+            .automation
+            .as_ref()
+            .is_some_and(|action| action == "cancel")
+        {
+            self.automation = None;
+            return Ok(self.metadata());
+        }
         if request.hidden != self.shared.hidden.swap(request.hidden, Ordering::AcqRel) {
             host.was_hidden(i32::from(request.hidden));
             host.set_focus(i32::from(!request.hidden));
-        }
-        if request.hidden {
-            return Ok(self.metadata());
+            self.previous.clear();
         }
         let size = (request.width, request.height);
-        if size != self.size {
+        if !request.hidden && size != self.size {
             self.encoder = Encoder::new(request.width, request.height)?;
             self.size = size;
             self.previous.clear();
@@ -257,33 +332,108 @@ impl Page {
             host.notify_screen_info_changed();
             host.was_resized();
         }
-        for event in request.events {
-            self.dispatch(&host, event)?;
-        }
-        super::pump_engine();
-        if let Some(frame) = self.browser.main_frame() {
-            let current = cef::CefString::from(&frame.url()).to_string();
-            if web_url(&current) {
-                self.url = current;
+        if !request.hidden {
+            for event in request.events {
+                self.dispatch(&host, event)?;
             }
         }
+        super::pump_engine();
+        let current = self.live_url();
+        if super::web_origin(&current).is_ok() {
+            self.url.clone_from(&current);
+        }
+        let result = request
+            .automation
+            .map(|action| self.automate(&host, &current, action));
         let mut response = self.metadata();
-        if let Some(frame) = self.shared.mailbox.take()
+        match result.map(Result::transpose) {
+            Some(Some(result)) => {
+                // Leave the latest paint queued; the result can use the entire reply budget.
+                automation_result(&mut response, result);
+                return Ok(response);
+            }
+            Some(None) => response["automation"] = json!("pending"),
+            None => {}
+        }
+        if !request.hidden
+            && let Some(frame) = self.shared.mailbox.take()
             && (frame.width, frame.height) == size
             && frame.bgra != self.previous
         {
             let h264 = self.encoder.encode(&frame.bgra)?;
-            ensure!(h264.len() <= 4 * 1024 * 1024, "video packet too large");
+            ensure!(h264.len() <= MAX_H264, "video packet too large");
             response["h264"] = Value::String(h264);
             self.previous = frame.bgra;
         }
         Ok(response)
     }
 
+    // Never authorize against self.url: it can still name the last safe page.
+    fn live_url(&mut self) -> String {
+        let current = self
+            .browser
+            .main_frame()
+            .map(|frame| cef::CefString::from(&frame.url()).to_string())
+            .unwrap_or_default();
+        if self
+            .automation
+            .as_ref()
+            .is_some_and(|active| active.epoch != self.shared.status.lock().unwrap().origin_epoch || check_origin(&current, &active.origin).is_err())
+        {
+            self.automation = None;
+        }
+        current
+    }
+
+    fn automate(
+        &mut self,
+        host: &cef::BrowserHost,
+        current: &str,
+        request: Value,
+    ) -> Result<Option<Value>> {
+        if request == "poll" {
+            let active = self
+                .automation
+                .as_mut()
+                .context("Remote automation ended or origin changed")?;
+            return active.engine.poll().transpose();
+        }
+        let origin = authorize(current, &request)?;
+        let epoch = self.shared.status.lock().unwrap().origin_epoch;
+        ensure!(epoch != 0 && request["origin_epoch"] == epoch, "Browser origin changed; reattach");
+        let event = match request["op"].as_str() {
+            Some("navigate") => Event::Navigate {
+                url: request["url"]
+                    .as_str()
+                    .context("missing automation URL")?
+                    .into(),
+            },
+            Some("back") => Event::Back,
+            Some("forward") => Event::Forward,
+            Some("reload") => Event::Reload,
+            Some("stop") => Event::Stop,
+            _ => {
+                let active = match &mut self.automation {
+                    Some(active) => active,
+                    None => self.automation.insert(Automation {
+                        epoch,
+                        origin: origin.into(),
+                        engine: Engine::new(host.clone())?,
+                    }),
+                };
+                active.engine.start(request)?;
+                return Ok(None);
+            }
+        };
+        self.dispatch(host, event)?;
+        Ok(Some(json!({"dispatched":true})))
+    }
+
     fn metadata(&self) -> Value {
         let status = self.shared.status.lock().unwrap();
         json!({
             "url": self.url, "title": status.title, "page_error": status.error,
+            "origin_epoch": status.origin_epoch,
             "loading": status.loading, "can_back": status.can_back, "can_forward": status.can_forward,
             "width": self.size.0, "height": self.size.1,
         })
@@ -392,6 +542,11 @@ pub(crate) fn run() -> Result<()> {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 super::pump_engine();
+                if let Some(page) = &mut page
+                    && page.automation.is_some()
+                {
+                    page.live_url();
+                }
                 continue;
             }
         };
@@ -438,6 +593,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_unsafe_automation() {
+        let current = "https://example.org:443/page";
+        let origin = "https://example.org";
+        let mut request = json!({"op":"navigate","origin":origin,"url":"https://example.org/next"});
+        assert!(authorize(current, &request).is_ok());
+        for invalid in [
+            "about:blank",
+            "https://other.org",
+            "https://example.org:8443",
+            "https://user:pass@example.org/",
+            "file:///tmp/private",
+        ] {
+            assert!(authorize(invalid, &request).is_err());
+            request["url"] = json!(invalid);
+            assert!(authorize(current, &request).is_err());
+            request["url"] = json!(current);
+        }
+        for denied in [
+            json!({"op":"snapshot"}),
+            json!({"origin":origin,"op":"upload"}),
+            json!({"origin":origin,"op":"screenshot","path":"/tmp/private"}),
+        ] {
+            assert!(authorize(current, &denied).is_err());
+        }
+    }
+
+    #[test]
     fn rejects_invalid_dimensions_and_urls() {
         for line in [
             r#"{"op":"open","width":0,"height":2,"url":"https://example.org"}"#,
@@ -453,6 +635,30 @@ mod tests {
             parse(br#"{"op":"open","width":1920,"height":1080,"url":"http://127.0.0.1:8080/"}"#)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn automation_poll_is_exclusive() {
+        let mut poll = json!({"op":"poll","width":800,"height":600,"hidden":true,"automation":{"op":"reload","origin":"https://example.org"}});
+        let parse_poll = |value: &Value| parse(value.to_string().as_bytes());
+        assert!(parse_poll(&poll).is_ok());
+        poll["automation"] = json!("unexpected");
+        assert!(parse_poll(&poll).is_err());
+        poll["automation"] = json!("poll");
+        assert!(parse_poll(&poll).is_ok());
+        poll["events"] = json!([{"type":"back"}]);
+        assert!(parse_poll(&poll).is_err());
+    }
+
+    #[test]
+    fn automation_results_are_bounded_objects() {
+        let mut reply = json!({"title":"page"});
+        automation_result(&mut reply, Ok(json!("pending")));
+        assert_eq!(reply["automation"], json!({"value":"pending"}));
+        automation_result(&mut reply, Ok(json!({"data":"x".repeat(MAX_REPLY)})));
+        assert!(reply["automation"]["error"].is_string());
+        assert!(reply.get("error").is_none());
+        assert_eq!(reply["title"], "page");
     }
 
     #[test]

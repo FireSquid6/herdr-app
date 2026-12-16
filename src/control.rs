@@ -13,6 +13,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 fn reply_timeout(cmd: &Value) -> Duration {
+    if cmd.get("browser").is_some() {
+        return Duration::from_secs(90);
+    }
     if cmd.get("shot").is_some() {
         return Duration::from_secs(30);
     }

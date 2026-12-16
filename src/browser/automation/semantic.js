@@ -112,6 +112,11 @@ request => {
         const {x,y,width,height} = bounds(node);
         box.style.cssText = `position:absolute;left:${x}px;top:${y}px;
             width:${width}px;height:${height}px;outline:2px solid #e23;pointer-events:none`;
+        if (!label) {
+            const cursor = document.createElement('div');
+            cursor.style.cssText = 'position:absolute;left:50%;top:50%;width:12px;height:12px;border-radius:50%;background:#e23;border:2px solid white';
+            box.append(cursor);
+        }
         if (label) {
             const badge = document.createElement('span');
             badge.style.cssText = 'background:#e23;color:white;font:bold 12px sans-serif';
@@ -173,6 +178,7 @@ request => {
         }
         if (request.to && !resolve(request.to)) return {error:'stale drag destination'};
     }
+    if (!node && request.op === 'visible' && state.refs.has(request.ref)) return {visible:false};
     if (!node) return {error:'stale element reference; take a new snapshot'};
     switch (request.op) {
         case 'visible': return {visible:visible(node)};
@@ -202,7 +208,13 @@ request => {
         const rect = node.getBoundingClientRect();
         const x = (Math.max(rect.left, 0) + Math.min(innerWidth, rect.right)) / 2;
         const y = (Math.max(rect.top, 0) + Math.min(innerHeight, rect.bottom)) / 2;
-        if (!node.contains(document.elementFromPoint(x,y))) return {error:'element covered or off screen'};
+        const hit = document.elementFromPoint(x,y);
+        if (!node.contains(hit)) return {error:'element covered or off screen'};
+        for (let child = hit; child !== node; child = child.parentElement) {
+            if (child.matches('a[href],button,input,select,textarea,[tabindex],[role=button],[role=link],[contenteditable]')) {
+                return {error:'target contains another control; use its own reference'};
+            }
+        }
         state.pointer = {ref:request.ref, x, y};
         return {x,y};
     }

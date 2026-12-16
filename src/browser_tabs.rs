@@ -7,6 +7,9 @@ pub struct BrowserTabs {
     pub items: Vec<BrowserTab>,
     #[serde(default)]
     pub selected: String,
+    /// Never restore an isolated pane into the workspace cookie jar.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ephemeral: bool,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BrowserTab {
@@ -23,11 +26,20 @@ mod tests {
             BrowserTab { id: "".into(), url: "https://empty.test".into() },
             BrowserTab { id: "a".into(), url: "https://first.test".into() },
             BrowserTab { id: "a".into(), url: "https://duplicate.test".into() },
-        ], selected: "missing".into() };
+        ], selected: "missing".into(), ..Default::default() };
         tabs.ensure("https://fallback.test");
         assert_eq!(tabs.items.len(), 1);
         assert_eq!(tabs.selected, "a");
         assert_eq!(tabs.url(), Some("https://first.test"));
+    }
+    #[test]
+    fn isolated_storage_survives_layout_restore_without_changing_legacy_profiles() {
+        let mut tabs = BrowserTabs::default();
+        tabs.ensure("https://example.org");
+        assert!(serde_json::to_value(&tabs).unwrap().get("ephemeral").is_none());
+        tabs.ephemeral = true;
+        let restored: BrowserTabs = serde_json::from_value(serde_json::to_value(&tabs).unwrap()).unwrap();
+        assert!(restored.ephemeral);
     }
     #[test]
     fn legacy_migration_and_close_preserve_selection_and_order() {

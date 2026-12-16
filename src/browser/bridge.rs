@@ -11,6 +11,8 @@ pub struct LoadStatus {
     pub title: String,
     pub favicon: super::favicon::FaviconState,
     pub navigation_epoch: u64,
+    pub origin_epoch: u64,
+    pub origin: Option<String>,
     pub loading: bool,
     pub can_back: bool,
     pub can_forward: bool,
@@ -102,8 +104,13 @@ wrap_load_handler! {
             }
         }
         fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition: TransitionType) {
-            if !frame.is_some_and(|frame|frame.is_main() == 1) { return; }
+            let Some(frame) = frame.filter(|frame| frame.is_main() == 1) else { return };
+            let origin = super::web_origin(&CefString::from(&frame.url()).to_string()).ok();
             if let Ok(mut status) = self.shared.status.lock() {
+                if status.origin != origin || origin.is_none() {
+                    status.origin = origin;
+                    status.origin_epoch += 1;
+                }
                 status.navigation_epoch += 1;
                 retire_favicon(status.favicon.document_changed());
             }

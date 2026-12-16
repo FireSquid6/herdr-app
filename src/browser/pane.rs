@@ -1,3 +1,4 @@
+mod agents;
 mod home;
 mod remote;
 use super::{bridge::Callbacks, surface::Geometry};
@@ -56,6 +57,7 @@ struct ClipboardOperation {
     frame: super::context_menu::Identity,
 }
 pub struct BrowserPane {
+    agents: std::collections::HashMap<String,agents::Session>,
     clipboard: Option<ClipboardOperation>,
     clipboard_ready: bool,
     clipboard_busy: bool,
@@ -148,6 +150,7 @@ impl BrowserPane {
         let owner = cx.entity().downgrade();
         let page_view = cx.new(|_| crate::browser_chrome::NativePage(owner));
         let view = Self {
+            agents: Default::default(),
             uploads: 0,
             tabs: options.tabs.clone(),
             inactive: Default::default(),
@@ -239,6 +242,7 @@ impl BrowserPane {
         }
         let removed: Vec<_> = self.inactive.keys().filter(|id| !tabs.items.iter().any(|t| &t.id == *id)).cloned().collect();
         for id in removed {
+            self.revoke_agent(&id);
             if let Some(page) = self.inactive.remove(&id) {
                 if let Some(image) = page.surface.borrow_mut().image.take() { let _ = window.drop_image(image); }
                 Self::close_inactive(page);
@@ -291,6 +295,8 @@ impl BrowserPane {
             return;
         }
         self.closed = true;
+        self.agents.clear();
+        if self.options.tabs.ephemeral && !self.options.remote { super::release_memory_context(&self.options.pane); }
         self.viewer = None;
         self.home = None;
         self.invalidate_editing();
@@ -323,6 +329,7 @@ impl BrowserPane {
         if self.closed {
             return;
         }
+        self.user_takeover(cx);
         self.invalidate_editing();
         // A completed load may still be waiting for the next UI tick.
         if let Ok(mut pending) = self.shared.navigated.lock() { pending.take(); }
@@ -348,6 +355,7 @@ impl BrowserPane {
         cx.notify();
     }
     pub fn back(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.user_takeover(cx);
         self.invalidate_editing();
         self.refresh_chrome(cx);
         self.remote_command("back");
@@ -356,6 +364,7 @@ impl BrowserPane {
         }
     }
     pub fn forward(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.user_takeover(cx);
         self.invalidate_editing();
         self.refresh_chrome(cx);
         self.remote_command("forward");
@@ -364,6 +373,7 @@ impl BrowserPane {
         }
     }
     pub fn reload(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.user_takeover(cx);
         if self.options.remote && self.error.take().is_some() {
             self.page_view.update(cx, |_, cx| cx.notify());
         }
@@ -378,7 +388,8 @@ impl BrowserPane {
             b.reload();
         }
     }
-    pub fn stop(&mut self, _: &mut Window, _: &mut Context<Self>) {
+    pub fn stop(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.user_takeover(cx);
         self.remote_command("stop");
         if let Some(b) = &self.browser {
             b.stop_load();
@@ -458,6 +469,7 @@ impl BrowserPane {
     }
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closed { return; }
+        self.agent_tick(cx);
         if self.options.remote {
             self.remote_tick(window, cx);
             return;
@@ -588,6 +600,7 @@ impl BrowserPane {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.user_takeover(cx);
                     this.remote_pointer("down", event.position, pointer_modifiers(&event.modifiers, Some(event.button)), Some(event.button), None);
                     if this.abandon_clipboard() { this.refresh_chrome(cx); }
                     this.dismiss_context(cx);
@@ -605,6 +618,7 @@ impl BrowserPane {
             )
             .when(self.options.remote, |el| el
                 .on_mouse_down(MouseButton::Middle, cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.user_takeover(cx);
                     this.page_focus.focus(window, cx);
                     this.remote_pointer("down", event.position, pointer_modifiers(&event.modifiers, Some(event.button)), Some(event.button), None);
                 }))
@@ -612,6 +626,7 @@ impl BrowserPane {
                     this.remote_pointer("up", event.position, pointer_modifiers(&event.modifiers, None), Some(event.button), None);
                 })))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                this.user_takeover(cx);
                 this.remote_pointer("down", event.position, pointer_modifiers(&event.modifiers, Some(event.button)), Some(event.button), None);
                 if this.abandon_clipboard() { this.refresh_chrome(cx); }
                 this.dismiss_context(cx);
@@ -648,7 +663,8 @@ impl BrowserPane {
                     host.send_mouse_move_event(Some(&this.mouse(event.position, pointer_modifiers(&event.modifiers, event.pressed_button))), 0);
                 }
             }))
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                this.user_takeover(cx);
                 this.remote_pointer("wheel", event.position, pointer_modifiers(&event.modifiers, None), None, Some(event.delta.pixel_delta(px(20.))));
                 if let Some(host) = this.host() {
                     let delta = event.delta.pixel_delta(px(20.));
@@ -660,6 +676,9 @@ impl BrowserPane {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let taking_over = this.agent_active();
+                this.user_takeover(cx);
+                if event.keystroke.key == "escape" && taking_over { cx.stop_propagation(); return; }
                 this.dismiss_context(cx);
                 if this.options.remote {
                     this.remote_key(&event.keystroke, true);
@@ -749,9 +768,10 @@ impl BrowserPane {
     }
 }
 impl Render for BrowserPane {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().track_focus(&self.focus).key_context("Browser").size_full().overflow_hidden()
-            .when_some(self.chrome.clone(), |el, root| el.child(root))
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().track_focus(&self.focus).key_context("Browser").size_full().overflow_hidden().flex().flex_col()
+            .when_some(self.agent_bar(cx), |el, bar| el.child(bar))
+            .when_some(self.chrome.clone(), |el, root| el.child(div().flex_1().min_h_0().child(root)))
 
     }
 }
