@@ -842,7 +842,7 @@ fn web_link_routes(cx: &mut TestAppContext) {
     view.update_in(cx, |this, window, cx| {
         let slot = this.documents.entry("remote".into()).or_default();
         slot.available = true;
-        slot.browser_peer = Some("paired-id".into());
+        slot.network_peer = Some("paired-id".into());
         let click = crate::links::resolve("http://localhost:8000", None, true).click(&Default::default()).unwrap();
         this.handle_link("remote-term", "remote/t2", &click, window, cx);
     });
