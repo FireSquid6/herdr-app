@@ -911,6 +911,9 @@ The main ones:
   moves the selected or named local tab to a different pane in the same workspace,
   without reloading. It focuses the destination, closes an empty source pane, and
   revokes the moved tab's automation grants. Private and remote panes are excluded.
+  Drag a local tab onto its own strip to reorder, into another Browser pane to
+  append there, or to a pane edge (including terminals) to split and move. A
+  highlighted destination previews the move. Escape or an invalid drop cancels.
   A human click or keyboard activation in a local page can open the system file
   chooser for uploads from the GUI machine. Local downloads require a Save File
   choice; progress and Cancel download appear on the source tab. Downloads never
@@ -1011,6 +1014,8 @@ The main ones:
   Use normal `browser.*` commands with that pane ID. Import `BrowserPage` from
   `herdr-browser` to place native page pixels/input anywhere in your flex layout:
   `div().flex_1().min_h(0).child(BrowserPage(props().pane))`. Place it exactly once.
+  For native tab dragging, place `BrowserTabHandle(pane, tab)` over each tab body
+  when `browserState(pane).can_drag_tabs` is true. Layer close buttons above it.
   Address fields are normal `InputState`/`Input` elements owned/styled by the mod.
   `nextCommand()` receives `focus_address` (focus/select your address editor) and
   `navigated` (sync it from browserState). No automatic focus theft on render.

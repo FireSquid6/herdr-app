@@ -85,6 +85,32 @@ impl ComponentMaterializer for Page {
         )
     }
 }
+struct TabHandle;
+impl ComponentMaterializer for TabHandle {
+    fn materialize(&self, request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
+        #[cfg(all(feature = "browser", target_os = "linux"))]
+        {
+            use gpui::{InteractiveElement, MouseButton, MouseDownEvent, canvas};
+            let key = request.payload().downcast_ref::<(String, String)>().expect("validated tab").clone();
+            let hit_key = key.clone();
+            return request.finish(div()
+                .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
+                    if let Some(app) = window.root::<crate::window::AppWindow>().flatten() {
+                        app.update(cx, |app, cx| app.browser_tab_press(&key.0, &key.1, event.position, cx));
+                    }
+                })
+                .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+                    if let Some(app) = window.root::<crate::window::AppWindow>().flatten() {
+                        let bounds = bounds.intersect(&window.content_mask().bounds);
+                        app.read(cx).record_browser_tab_hitbox(&hit_key.0, &hit_key.1, bounds);
+                    }
+                }).absolute().size_full()));
+        }
+        #[cfg(not(all(feature = "browser", target_os = "linux")))]
+        request.finish(div())
+    }
+}
+
 pub fn components() -> herdr_shell::FrozenComponentRegistry {
     let mut registry =
         ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, "herdr-browser").expect("registry");
@@ -96,6 +122,14 @@ pub fn components() -> herdr_shell::FrozenComponentRegistry {
                 _ => Err("BrowserPage requires a pane ID".into()),
             }
         })])).expect("BrowserPage registration");
+    registry.register(ComponentDescriptor::new("BrowserTabHandle", Arc::new(TabHandle))
+        .with_documentation("Transparent native tab-strip hit area for a local workspace browser. Install once over a tab body when browserState(pane).can_drag_tabs is true; leave separate controls above it.")
+        .with_constructors(vec![ConstructorDescriptor::new("BrowserTabHandle", vec![
+            ArgumentDescriptor::new("pane", ArgumentSchema::String), ArgumentDescriptor::new("tab", ArgumentSchema::String),
+        ], |args| match args {
+            [ComponentArgument::String(pane), ComponentArgument::String(tab)] => Ok(ComponentPayload::new((pane.clone(), tab.clone()))),
+            _ => Err("BrowserTabHandle requires pane and tab IDs".into()),
+        })])).expect("browser tab handle registration");
     registry.freeze().expect("browser registry")
 }
 
@@ -106,6 +140,7 @@ mod tests {
     fn generated_types_match_the_native_surface_module() {
         let declarations = herdr_shell::type_declarations(&components());
         assert!(declarations.contains("declare module \"herdr-browser\""));
+        assert!(declarations.contains("export const BrowserTabHandle: { (pane: string, tab: string): BrowserTabHandleElement; new("));
         assert!(
             declarations
                 .contains("export const BrowserPage: { (pane: string): BrowserPageElement; new(")

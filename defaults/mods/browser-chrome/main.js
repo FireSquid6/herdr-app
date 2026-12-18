@@ -2,7 +2,7 @@
 // settings.json's browser_chrome; the page is only a native composition slot.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { BrowserPage } from "herdr-browser";
+import { BrowserPage, BrowserTabHandle } from "herdr-browser";
 import { browserState, props, focused, theme, run, nextCommand } from "herdr";
 
 const address = url => url === "about:blank" ? "" : (url ?? "");
@@ -117,20 +117,23 @@ export default class BrowserChrome extends View {
           })
           .child(h_flex().id("browser-tab-scroll").w_full().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar()
           .children((s.tabs ?? []).map((tab, index) => h_flex().id(`browser-tab-${tab.id}`)
-            .w(tabWidth).min_w(90).flex_shrink(0).h(29).px(8).gap(5).items_center().rounded(6)
+            .relative().w(tabWidth).min_w(90).flex_shrink(0).h(29).px(8).gap(5).items_center().rounded(6)
             .bg(tab.id === s.selected_tab ? t.raised : t.chrome).text_size(12)
-            .on_mouse_down("left", () => { this.pressedTab = tab.id; })
-            .on_mouse_up("left", (_e, cx) => {
-              cx.stop_propagation();
-              const from = this.pressedTab; this.pressedTab = null;
-              if (s.closed) return;
-              if (from && from !== tab.id) run("browser.tab.move", { pane: s.pane, tab: from, index });
-              else run("browser.tab.select", { pane: s.pane, tab: tab.id });
-            })
+            .when(!s.can_drag_tabs, el => el
+              .on_mouse_down("left", () => { this.pressedTab = tab.id; })
+              .on_mouse_up("left", (_e, cx) => {
+                cx.stop_propagation();
+                const from = this.pressedTab; this.pressedTab = null;
+                if (s.closed) return;
+                if (from && from !== tab.id) run("browser.tab.move", { pane: s.pane, tab: from, index });
+                else run("browser.tab.select", { pane: s.pane, tab: tab.id });
+              }))
             .when(Boolean(tab.favicon), el => el.child(image(tab.favicon).size(14).flex_none()))
             .when(tab.loading, el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().spin(900)))
             .child(div().flex_1().min_w(0).truncate().child(tab.url === "about:blank" ? "New tab" : (tab.title || tab.url || "New tab")))
-            .child(div().id(`browser-tab-close-${tab.id}`).flex_none().cursor_pointer()
+            .when(s.can_drag_tabs === true, el => el.child(BrowserTabHandle(s.pane, tab.id)
+              .absolute().inset_0().tooltip("Drag to move; drop at a pane edge to split")))
+            .child(div().id(`browser-tab-close-${tab.id}`).relative().flex_none().cursor_pointer()
               .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.pressedTab = null; })
               .on_mouse_up("left", (_e, cx) => cx.stop_propagation())
               .on_click((_e, cx) => { cx.stop_propagation(); if (!s.closed) run("browser.tab.close", { pane: s.pane, tab: tab.id }); })

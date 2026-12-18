@@ -305,6 +305,7 @@ impl BrowserPane {
             self.tabs = tabs.clone();
             self.set_visible(was_visible, window, cx);
             if was_visible && self.page_focus.is_focused(window) {
+                self.shared.editing_active.store(true, Ordering::Release);
                 if let Some(host) = self.host() { host.set_focus(1); }
             }
             crate::mods::deliver_command_to(self.chrome_copy, "navigated");
@@ -354,11 +355,20 @@ impl BrowserPane {
         Some(self.swap_page(InactivePage::blank(&self.options, "about:blank")))
     }
 
-    pub(crate) fn receive_local_page(&mut self, tab: &str, page: InactivePage) {
+    pub(crate) fn receive_local_page(&mut self, tab: &str, page: InactivePage, window: &mut Window, cx: &mut Context<Self>) {
         debug_assert!(!self.closed && !self.options.remote && !self.options.tabs.ephemeral);
-        debug_assert_ne!(self.tabs.selected, tab);
-        let previous = self.inactive.insert(tab.into(), page);
-        debug_assert!(previous.is_none());
+        if self.tabs.selected == tab {
+            // A new split already models this tab, but hasn't opened a CEF page.
+            debug_assert!(self.browser.is_none() && self.viewer.is_none());
+            let was_visible = self.visible;
+            self.set_visible(false, window, cx);
+            self.swap_page(page);
+            self.set_visible(was_visible, window, cx);
+            self.refresh_chrome(cx);
+        } else {
+            let previous = self.inactive.insert(tab.into(), page);
+            debug_assert!(previous.is_none());
+        }
     }
 
     /// Hidden pages retain their last atlas image and process lifecycle/navigation
@@ -555,6 +565,7 @@ impl BrowserPane {
             "can_open_link_in_tab": self.can_open_link_in_tab,
             "can_reopen_tab": self.can_reopen_tab,
             "move_targets": self.move_targets,
+            "can_drag_tabs": !self.closed && !self.options.remote && !self.options.tabs.ephemeral,
             "clipboard_available": !self.closed && !self.options.remote && self.browser.is_some() && super::clipboard_available(),
             "clipboard_pending": self.clipboard.is_some(),
             "clipboard_transport_busy": super::clipboard_busy(),

@@ -102,6 +102,36 @@ test("tab strip uses explicit pane/tab targets, shrinking minimums and native fa
   expect(notifications).toBe(2); // No resize/refresh loop at a stable width.
 });
 
+test("local tab chrome offers native dragging, URL recovery and an explicit move target", () => {
+  const commands: unknown[] = [];
+  const state = {
+    pane: "source", workspace: "s", selected_tab: "a", can_drag_tabs: true, can_reopen_tab: true,
+    tabs: [{ id: "a", url: "https://a.test/" }], move_targets: [["destination", "Other · Browser 1"]],
+  };
+  const el = () => new Element();
+  const host = {
+    View: class {}, props: () => ({ pane: state.pane }), browserState: () => state, theme: () => ({}),
+    run: (...args: unknown[]) => commands.push(args), div: el, svg: el, h_flex: el, v_flex: el,
+    Input: { new: el }, BrowserPage: el,
+    BrowserTabHandle: (pane: string, tab: string) => el().id(`native-${pane}-${tab}`),
+  };
+  const Chrome = new Function(...Object.keys(host), `${source}; return BrowserChrome;`)(...Object.values(host));
+  const chrome = new Chrome();
+  const cx = { notify() {} };
+  const output = chrome.render();
+  expect(find(output, "native-source-a")).toBeDefined();
+  expect(find(output, "browser-tab-a")!.calls.on_mouse_up).toBeUndefined();
+  find(output, "browser-tab-reopen")!.calls.on_click[0]({}, cx);
+  find(output, "browser-tab-move-pane")!.calls.on_click[0]({}, cx);
+  find(chrome.render(), "destination")!.calls.on_click[0]({}, cx);
+  expect(commands).toEqual([
+    ["browser.tab.reopen", { pane: "source" }],
+    ["browser.tab.move_to_pane", { pane: "source", tab: "a", target: "destination" }],
+  ]);
+  state.can_reopen_tab = false;
+  expect(find(chrome.render(), "browser-tab-reopen")!.calls.on_click).toBeUndefined();
+});
+
 test("owned native-acceptance fixture queues explicit tab ownership before each page action", () => {
   const source = readFileSync(new URL("../tests/fixtures/browser-tabs-batch/main.js", import.meta.url), "utf8")
     .replace(/^import .*;\n/gm, "").replace("export default class extends View", "class Batch extends View");

@@ -7,6 +7,8 @@
 use crate::hc::Core;
 mod browser_panes;
 #[cfg(all(feature = "browser", target_os = "linux"))]
+mod browser_tab_drag;
+#[cfg(all(feature = "browser", target_os = "linux"))]
 mod browser_agent;
 #[cfg(all(feature = "browser", target_os = "linux"))]
 mod browser_profiles;
@@ -538,6 +540,10 @@ pub struct AppWindow {
     #[cfg(all(feature = "browser", target_os = "linux"))]
     closed_browser_urls: HashMap<String, crate::browser_tabs::ClosedUrls>,
     #[cfg(all(feature = "browser", target_os = "linux"))]
+    browser_tab_drag: Option<browser_tab_drag::BrowserTabDrag>,
+    #[cfg(all(feature = "browser", target_os = "linux"))]
+    browser_tab_hitboxes: browser_tab_drag::TabHitboxes,
+    #[cfg(all(feature = "browser", target_os = "linux"))]
     browser_profiles: HashMap<String, Rc<browser_profiles::Access>>,
     #[cfg(all(feature = "browser", target_os = "linux"))]
     browser_keys: browser_panes::BrowserKeys,
@@ -691,6 +697,10 @@ impl AppWindow {
             browsers: HashMap::new(),
             #[cfg(all(feature = "browser", target_os = "linux"))]
             closed_browser_urls: HashMap::new(),
+            #[cfg(all(feature = "browser", target_os = "linux"))]
+            browser_tab_drag: None,
+            #[cfg(all(feature = "browser", target_os = "linux"))]
+            browser_tab_hitboxes: Default::default(),
             #[cfg(all(feature = "browser", target_os = "linux"))]
             browser_profiles: HashMap::new(),
             #[cfg(all(feature = "browser", target_os = "linux"))]
@@ -4999,6 +5009,8 @@ impl AppWindow {
         let active = window.is_window_active();
         if active != self.window_active {
             self.window_active = active;
+            #[cfg(all(feature = "browser", target_os = "linux"))]
+            if !active { self.cancel_browser_tab_drag(cx); }
             if active {
                 self.sync(window, cx);
             } else {
@@ -6578,6 +6590,8 @@ fn shadow(el: Div, s: Option<&str>) -> Div {
 impl Render for AppWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_browsers(window, cx);
+        #[cfg(all(feature = "browser", target_os = "linux"))]
+        self.browser_tab_hitboxes.borrow_mut().clear();
         crate::bench::count(&crate::bench::WINDOW);
         let _timed = crate::bench::timed(&crate::bench::WINDOW_US);
         crate::bench::frame_start();
@@ -6634,6 +6648,10 @@ impl Render for AppWindow {
         let tracker = self.float_tracker(cx);
         let win_tracker = self.window_tracker(cx);
         let pane_drag = self.pane_drag_layer(cx);
+        #[cfg(all(feature = "browser", target_os = "linux"))]
+        let browser_tab_drag = Some(self.browser_tab_drag_layer());
+        #[cfg(not(all(feature = "browser", target_os = "linux")))]
+        let browser_tab_drag = None::<AnyElement>;
         div()
             .id("herdr")
             .track_focus(&self.focus)
@@ -6715,6 +6733,7 @@ impl Render for AppWindow {
             .children(tracker)
             .children(win_tracker)
             .child(pane_drag)
+            .children(browser_tab_drag)
             .child(crate::bench::frame_end())
     }
 }

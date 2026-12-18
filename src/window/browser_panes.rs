@@ -104,6 +104,7 @@ impl AppWindow {
                     || (slot.machine.is_none() && self.remote_profile(&slot.workspace))
             }).map(|(pane, _)| pane.clone()).collect();
             self.close_browsers(gone, window, cx);
+            self.check_browser_tab_drag(cx);
             self.browser_profiles.retain(|id, _| self.model.space(id).is_some());
             self.closed_browser_urls.retain(|id, _| self.model.space(id).is_some_and(|space| space.machine.is_none()));
             for space in self.model.spaces.iter().filter(|s| s.machine.is_some()) {
@@ -149,6 +150,7 @@ impl AppWindow {
 
     #[cfg(all(feature = "browser", target_os = "linux"))]
     pub(super) fn browser_core_changing(&mut self, core: &Core, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_browser_tab_drag(cx);
         let next = browser_profiles::core_id(core);
         let same = !next.is_empty() && next == browser_profiles::core_id(&self.core);
         let stale = self.browsers.iter().filter(|(_, slot)| !same || slot.machine.is_some()).map(|(pane, _)| pane.clone()).collect();
@@ -530,7 +532,21 @@ impl AppWindow {
         }
         let pane = Self::owned(args, "pane").or_else(|| self.model.focused_pane()).ok_or("no browser pane focused")?;
         let target = Self::arg(args, "target").ok_or("Browser tab move needs a target pane")?;
-        let (space, source_tab) = pane_owner(&self.model, &pane)?;
+        let tab = match args.get("tab") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) => Some(id.as_str()),
+            _ => return Err("Browser tab id must be a string".into()),
+        };
+        self.transfer_browser_tab(&pane, tab, target, None, window, cx)
+    }
+
+    #[cfg(all(feature = "browser", target_os = "linux"))]
+    pub(super) fn transfer_browser_tab(
+        &mut self, pane: &str, tab: Option<&str>, target: &str, edge: Option<crate::layout::Edge>,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
+        use crate::layout::Edge;
+        let (space, source_tab) = pane_owner(&self.model, pane)?;
         let (target_space, target_tab) = pane_owner(&self.model, target)?;
         if space.id != target_space.id || space.machine != target_space.machine {
             return Err("Browser tabs cannot move across workspaces or machines".into());
@@ -540,50 +556,68 @@ impl AppWindow {
         let source_node = source_tab.root.find(&pane).ok_or("no source browser pane")?;
         let target_node = target_tab.root.visible_blocks().into_iter().find(|node| node.id == target)
             .ok_or("Browser tab target is hidden")?;
-        if pane == target || !workspace_browser(source_node) || !workspace_browser(target_node) {
+        if !workspace_browser(source_node) || (edge.is_none() && (pane == target || !workspace_browser(target_node))) {
             return Err("Select a different browser pane using the same workspace profile".into());
         }
+        if edge.is_some() && !target_node.is_pane() { return Err("No pane to split".into()); }
         let workspace = space.id.clone();
         let mut from = model_browser_tabs(source_node).unwrap();
-        let mut to = model_browser_tabs(target_node).unwrap();
-        let source_id = match args.get("tab") {
-            None | Some(Value::Null) => &from.selected,
-            Some(Value::String(id)) => id,
-            _ => return Err("Browser tab id must be a string".into()),
-        }.clone();
+        let source_id = tab.unwrap_or(&from.selected).to_owned();
         let mut item = from.remove(&source_id).ok_or("no such browser tab")?;
-        if from.items.is_empty() && !source_node.closable() { return Err("This browser pane is not closable".into()); }
+        if from.items.is_empty() && (!source_node.closable() || pane == target) {
+            return Err("The source pane cannot be left empty here".into());
+        }
+        let mut to = if edge.is_some() { Default::default() } else { model_browser_tabs(target_node).unwrap() };
         if to.items.iter().any(|tab| tab.id == item.id) {
             // Legacy URL-only panes all have an `initial` tab.
             item.id = self.model.fresh_id("bt");
         }
-        let source_view = self.reconcile_browser_selection(&pane, window, cx);
-        self.reconcile_browser_selection(target, window, cx);
-        if let Some(source) = source_view {
-            let target_view = self.ensure_browser_slot(target, workspace, None, to.url().unwrap().into(), to.clone(), window, cx)
-                .ok_or("Browser target profile is unavailable; tab was not moved")?;
-            let page = source.update(cx, |view, cx| view.take_local_page(&source_id, window, cx));
-            if let Some(page) = page {
-                target_view.update(cx, |view, _| view.receive_local_page(&item.id, page));
-            }
-        }
+        let destination = if edge.is_some() { self.model.fresh_id("p") } else { target.to_owned() };
         let id = item.id.clone();
+        let target_tabs = to.clone();
+        let url = item.url.clone();
         to.selected = id.clone();
         to.items.push(item);
-        write_browser_tabs(&mut self.model, target, to);
-        if from.items.is_empty() {
-            self.model.remove_pane(&pane);
-            self.close_browsers(vec![pane], window, cx);
+
+        let source_view = self.reconcile_browser_selection(pane, window, cx);
+        self.reconcile_browser_selection(&destination, window, cx);
+        let target_view = if source_view.is_some() {
+            let seed = if edge.is_some() { &to } else { &target_tabs };
+            Some(self.ensure_browser_slot(&destination, workspace, None, seed.url().unwrap().into(), seed.clone(), window, cx)
+                .ok_or("Browser target profile is unavailable; tab was not moved")?)
+        } else { None };
+        if let Some(edge) = edge {
+            let axis = if matches!(edge, Edge::Left | Edge::Right) { Axis::Row } else { Axis::Column };
+            let node = Node::block(destination.clone(), Content::Browser { url, tabs: to });
+            if !self.model.split_with(target, axis, node) {
+                self.close_browsers(vec![destination], window, cx);
+                return Err("Browser split target is no longer available".into());
+            }
+            if matches!(edge, Edge::Left | Edge::Top) {
+                // split_with always inserts after the existing pane.
+                let _ = self.model.swap_panes(&destination, target);
+            }
         } else {
-            write_browser_tabs(&mut self.model, &pane, from);
-            self.reconcile_browser_selection(&pane, window, cx);
+            write_browser_tabs(&mut self.model, &destination, to);
         }
-        self.model.focus_pane(target);
+        if let Some((source, dest)) = source_view.zip(target_view)
+            && let Some(page) = source.update(cx, |view, cx| view.take_local_page(&source_id, window, cx))
+        {
+            dest.update(cx, |view, cx| view.receive_local_page(&id, page, window, cx));
+        }
+        if from.items.is_empty() {
+            self.model.remove_pane(pane);
+            self.close_browsers(vec![pane.into()], window, cx);
+        } else {
+            write_browser_tabs(&mut self.model, pane, from);
+            self.reconcile_browser_selection(pane, window, cx);
+        }
+        self.model.focus_pane(&destination);
         self.focused_block = None;
         self.focused_pane = None;
         self.agent = None;
-        self.reconcile_browser_selection(target, window, cx);
-        Ok(json!({"pane":target,"tab":id}))
+        self.reconcile_browser_selection(&destination, window, cx);
+        Ok(json!({"pane":destination,"tab":id}))
     }
 
     pub(super) fn browser_command(&mut self, name: &str, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
@@ -694,12 +728,12 @@ impl AppWindow {
 }
 
 #[cfg(all(feature = "browser", target_os = "linux"))]
-fn workspace_browser(node: &Node) -> bool {
+pub(super) fn workspace_browser(node: &Node) -> bool {
     matches!(node.content(), Some(Content::Browser { tabs, .. }) if !tabs.ephemeral)
 }
 
 #[cfg(all(feature = "browser", target_os = "linux"))]
-fn model_browser_tabs(node: &Node) -> Option<crate::browser_tabs::BrowserTabs> {
+pub(super) fn model_browser_tabs(node: &Node) -> Option<crate::browser_tabs::BrowserTabs> {
     let Content::Browser { url, tabs } = node.content()? else { return None; };
     let mut tabs = tabs.clone();
     tabs.ensure(url);
@@ -783,6 +817,10 @@ impl AppWindow {
         cx.intercept_keystrokes(move |event, window, cx| {
             let _ = this.update(cx, |this, cx| {
                 let mods = &event.keystroke.modifiers;
+                if event.keystroke.key == "escape" && this.cancel_browser_tab_drag(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" && mods.control && mods.shift && !mods.alt && !mods.platform {
                     let mut revoked = false;
                     for slot in this.browsers.values() {

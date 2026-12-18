@@ -348,6 +348,20 @@ fn browser_live_move_model(cx: &mut TestAppContext) {
         assert!(this.model.tab_of("page").is_none());
         assert!(this.model.tab_of("term").is_some());
         assert!(!this.closed_browser_urls.contains_key("s"), "moving is not closing a URL");
+
+        // Split a terminal in a different layout tab, preserving live-tab identity.
+        let split = this.transfer_browser_tab("target", moved["tab"].as_str(), "term", Some(crate::layout::Edge::Left), window, cx).unwrap();
+        let pane = split["pane"].as_str().unwrap();
+        assert_eq!(split["tab"], moved["tab"]);
+        let root = &this.model.tab_of("term").unwrap().root;
+        assert_eq!(root.panes().iter().map(|node| node.id.as_str()).collect::<Vec<_>>(), [pane, "term"]);
+        assert_eq!(this.model.focused_pane().as_deref(), Some(pane));
+        let Some(super::Content::Browser { tabs, .. }) = this.model.tab_of("target").unwrap().root.find("target").unwrap().content() else { panic!() };
+        assert_eq!(tabs.selected, "initial", "the source selects its remaining tab");
+        assert_eq!(tabs.items.len(), 1);
+        let before = root.clone();
+        assert!(this.transfer_browser_tab(pane, None, pane, Some(crate::layout::Edge::Bottom), window, cx).is_err());
+        assert_eq!(this.model.tab_of("term").unwrap().root, before, "rejected split leaves the layout intact");
     });
 }
 

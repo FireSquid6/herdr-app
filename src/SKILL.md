@@ -125,7 +125,9 @@ memory only; private and remote panes do not participate.
 `browser.tab.move_to_pane {pane?, tab?, target}` moves the selected or named tab
 between local workspace-profile panes. It focuses the destination, removes an
 empty source pane, revokes the moved tab's grants, and returns its destination
-`pane` and `tab` IDs (the tab ID can change to avoid a collision).
+`pane` and `tab` IDs (the tab ID can change to avoid a collision). In the local
+browser chrome you can also drag a tab onto another browser pane, or onto a
+pane edge to create a split. Escape cancels a drag.
 Local page middle-click and Ctrl-click open background tabs; activated new-window
 links and popups open in the same pane/profile with Chromium's normal opener
 rules. Unsolicited popups and external protocols are blocked. Paired and SSH

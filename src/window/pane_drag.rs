@@ -11,7 +11,7 @@ pub(super) struct PaneDrag {
 }
 
 /// The outer quarter of a pane chooses its nearest edge; the middle swaps.
-fn drop_zone(bounds: Bounds<Pixels>, at: Point<Pixels>) -> Option<Option<Edge>> {
+pub(super) fn drop_zone(bounds: Bounds<Pixels>, at: Point<Pixels>) -> Option<Option<Edge>> {
     if !bounds.contains(&at) || bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
         return None;
     }
@@ -20,6 +20,18 @@ fn drop_zone(bounds: Bounds<Pixels>, at: Point<Pixels>) -> Option<Option<Edge>> 
     let (distance, edge) = [(x, Edge::Left), (1. - x, Edge::Right), (y, Edge::Top), (1. - y, Edge::Bottom)]
         .into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
     Some((distance < 0.25).then_some(edge))
+}
+
+pub(super) fn drop_preview(mut bounds: Bounds<Pixels>, edge: Option<Edge>) -> Div {
+    match edge {
+        Some(Edge::Left) => bounds.size.width /= 2.,
+        Some(Edge::Right) => { bounds.size.width /= 2.; bounds.origin.x += bounds.size.width; }
+        Some(Edge::Top) => bounds.size.height /= 2.,
+        Some(Edge::Bottom) => { bounds.size.height /= 2.; bounds.origin.y += bounds.size.height; }
+        None => {}
+    }
+    div().absolute().left(bounds.origin.x).top(bounds.origin.y).w(bounds.size.width).h(bounds.size.height)
+        .bg(c("accent").opacity(0.18)).border_2().border_color(c("accent"))
 }
 
 /// The top row of a pane without a top header.
@@ -146,16 +158,8 @@ impl AppWindow {
 
     pub(super) fn pane_drag_layer(&self, cx: &mut Context<Self>) -> AnyElement {
         let preview = self.pane_drag.as_ref().and_then(|d| d.target.as_ref()).and_then(|(id, edge)| {
-            let mut b = *self.bounds.borrow().get(id)?;
-            match edge {
-                Some(Edge::Left) => b.size.width /= 2.,
-                Some(Edge::Right) => { b.size.width /= 2.; b.origin.x += b.size.width; }
-                Some(Edge::Top) => b.size.height /= 2.,
-                Some(Edge::Bottom) => { b.size.height /= 2.; b.origin.y += b.size.height; }
-                None => {}
-            }
-            Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
-                .bg(c("accent").opacity(0.18)).border_2().border_color(c("accent")).into_any_element())
+            let bounds = *self.bounds.borrow().get(id)?;
+            Some(drop_preview(bounds, *edge).into_any_element())
         });
         let this = cx.entity().downgrade();
         div().id("pane-drag-layer").absolute().inset_0()
@@ -167,6 +171,11 @@ impl AppWindow {
                 window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture {
                         let _ = t.update(cx, |this, cx| {
+                            #[cfg(all(feature = "browser", target_os = "linux"))]
+                            if this.browser_tab_mouse_move(ev, cx) {
+                                cx.stop_propagation();
+                                return;
+                            }
                             this.pane_hover(ev.position, cx);
                             this.pane_move(ev.position, ev.pressed_button == Some(MouseButton::Left), cx);
                         });
@@ -174,9 +183,16 @@ impl AppWindow {
                 });
                 let t = this.clone();
                 window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture && ev.button == MouseButton::Left
-                        && t.update(cx, |this, cx| this.pane_release(ev.position, window, cx)).unwrap_or(false)
-                    { cx.stop_propagation(); }
+                    if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+                        let _ = t.update(cx, |this, cx| {
+                            #[cfg(all(feature = "browser", target_os = "linux"))]
+                            if this.browser_tab_drag.is_some() {
+                                this.browser_tab_release(ev, window, cx);
+                                return;
+                            }
+                            if this.pane_release(ev.position, window, cx) { cx.stop_propagation(); }
+                        });
+                    }
                 });
             },
         ).absolute().size_full()).into_any_element()
