@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Owned opener: ready</title>
+<style>
+  body { font: 20px system-ui; margin: 24px; }
+  a, button, input { font: inherit; display: block; margin: 12px 0; }
+</style>
+<h1>Owned popup fixture</h1>
+<a href="/child.html?link">Middle or Ctrl-click this link</a>
+<a href="/child.html?blank" target="_blank">Open foreground tab (no opener)</a>
+<button id="open">Open scripted popup</button>
+<button id="blocked">Try external protocol</button>
+<button id="poll">Check Script WindowProxy.closed</button>
+<input id="focus" aria-label="Opener focus probe" placeholder="Type after close">
+<output id="result">ready</output>
+<script>
+  let child;
+  function report(text) {
+    document.querySelector('#result').value = text;
+    document.title = `Owned opener: ${text}`;
+  }
+  document.querySelector('#open').onclick = () => {
+    child = window.open('/child.html?script', '_blank', 'popup');
+    report(child ? 'script opened' : 'script blocked');
+  };
+  document.querySelector('#blocked').onclick = () => {
+    const external = window.open('herdr-owned-fixture:blocked', '_blank');
+    report(external ? 'unexpected external window' : 'external blocked');
+  };
+  document.querySelector('#poll').onclick = () => report(`closed=${child?.closed}`);
+  document.querySelector('#focus').oninput = event => report(`input=${event.target.value}`);
+  window.addEventListener('message', event => {
+    if (event.origin === location.origin && event.source === child && event.data === 'owned-result') {
+      report(event.data);
+    }
+  });
+  window.addEventListener('load', () => window.open('/child.html?unsolicited', '_blank'));
+</script>

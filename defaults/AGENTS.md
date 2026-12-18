@@ -898,6 +898,10 @@ The main ones:
   `browser.tab.next {pane?}` and `browser.tab.prev {pane?}` (wrap in strip order),
   `browser.tab.select {pane?, tab}`, `browser.tab.move {pane?, tab, index}`
   (zero-based index), and `browser.tab.close {pane?, tab?}` (selected by default).
+  In a local page, middle-click and Ctrl-click open background tabs. Activated
+  new-window links and popups open in the same pane/profile; Chromium controls
+  opener access. Unsolicited popups and external protocols are blocked.
+  Paired and opted-in SSH pages do not open popups on the viewer.
   Closing the last browser tab closes the pane; `browser.new` still creates a pane.
   `browser.tab.reopen {pane?}` (the clock button) opens the last closed HTTP(S)
   URL as a fresh tab in the current local workspace browser pane. The workspace

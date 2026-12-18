@@ -236,27 +236,9 @@ impl AppWindow {
         let target = pane.to_owned();
         let events = cx.subscribe_in(&view, window, move |this, source, event: &BrowserEvent, window, cx| {
             // A queued event from an old owner/session must never update its replacement.
-            let BrowserEvent::Navigated { tab: browser_tab, url } = event;
-            if !this.browsers.get(&target).is_some_and(|s| {
-                s.view == *source && s.belongs_to(&this.model, &target)
-                    && s.view.read(cx).owns_navigation(browser_tab, url)
-            }) { return; }
-            if let Some(tab) = this.model.tab_of(&target).map(|t| t.id.clone())
-                && let Some(node) = this.model.tab_mut(&tab).and_then(|t| t.root.find_mut(&target))
-                && let Kind::Block { content: Content::Browser { url: saved, tabs } } = &mut node.kind
-            {
-                tabs.ensure(saved);
-                let Some(item) = tabs.items.iter_mut().find(|t| &t.id == browser_tab) else { return };
-                item.url = url.clone();
-                if tabs.selected == *browser_tab {
-                    *saved = url.clone();
-                    if let Some(slot) = this.browsers.get_mut(&target) { slot.url = url.clone(); }
-                }
-                this.save();
-                this.publish(cx);
-                this.flush_documents(false, window, cx);
-                cx.notify();
-            }
+            if !this.browsers.get(&target).is_some_and(|slot|
+                slot.view == *source && slot.belongs_to(&this.model, &target)) { return; }
+            this.browser_page_event(&target, source, event, window, cx);
         });
         if self.model.focused_pane().as_deref() == Some(pane) && self.focus.is_focused(window)
             && !self.overlays.iter().any(|o| o.kind.modal_keys()) {
@@ -264,6 +246,58 @@ impl AppWindow {
         }
         self.browsers.insert(pane.into(), BrowserSlot { workspace, ephemeral, machine, destination, url, view: view.clone(), _events: events });
         Some(view)
+    }
+
+    #[cfg(all(feature = "browser", target_os = "linux"))]
+    fn browser_page_event(&mut self, pane: &str, source: &Entity<BrowserPane>, event: &BrowserEvent,
+        window: &mut Window, cx: &mut Context<Self>) {
+        let Ok((space, owner)) = pane_owner(&self.model, pane) else { return };
+        let owner_id = owner.id.clone();
+        let popup_id = match event {
+            BrowserEvent::PopupReady { .. } => {
+                if space.machine.is_some() || self.require_document(None).is_err() || !self.shows_tab()
+                    || self.model.active.as_deref() != Some(space.id.as_str())
+                    || space.active_tab().is_none_or(|active| active.id != owner_id
+                        || !active.shown().visible_blocks().iter().any(|node| node.id == pane)) { return; }
+                Some(self.model.fresh_id("bt"))
+            }
+            BrowserEvent::PopupClosed { tab } => {
+                if space.machine.is_some() || !source.read(cx).popup_closed(tab) { return; }
+                let reply = self.reply.take();
+                let result = self.browser_tab_command("browser.tab.close", &json!({"pane":pane,"tab":tab}), window, cx);
+                self.reply = reply;
+                if let Err(error) = result { tracing::warn!(%error, "could not remove closed browser popup"); return; }
+                self.save();
+                self.publish(cx);
+                self.flush_documents(false, window, cx);
+                cx.notify();
+                return;
+            }
+            BrowserEvent::Navigated { .. } => None,
+        };
+        let Some(node) = self.model.tab_mut(&owner_id).and_then(|tab| tab.root.find_mut(pane)) else { return };
+        let Kind::Block { content: Content::Browser { url: saved, tabs } } = &mut node.kind else { return };
+        tabs.ensure(saved);
+        match event {
+            BrowserEvent::Navigated { tab, url } => {
+                if !source.read(cx).owns_navigation(tab, url) { return; }
+                let Some(item) = tabs.items.iter_mut().find(|item| &item.id == tab) else { return };
+                item.url = url.clone();
+            }
+            BrowserEvent::PopupReady { tab } => {
+                let Some(id) = popup_id else { return };
+                if !source.update(cx, |view, cx| view.adopt_popup(tab, id, tabs, window, cx)) { return; }
+            }
+            BrowserEvent::PopupClosed { .. } => unreachable!(),
+        }
+        if let Some(url) = tabs.url() {
+            *saved = url.into();
+            if let Some(slot) = self.browsers.get_mut(pane) { slot.url = saved.clone(); }
+        }
+        self.save();
+        self.publish(cx);
+        self.flush_documents(false, window, cx);
+        cx.notify();
     }
 
     pub(super) fn browser_chrome_instance(&self, pane: &str, url: &str) -> (String, Instance) {
@@ -418,7 +452,16 @@ impl AppWindow {
                 next.insert(id.clone(), settings::browser::target(input, &self.person.browser_search)); true
             }
             "browser.tab.select" | "browser.tab.next" | "browser.tab.prev" => next.select(&target),
-            "browser.tab.close" => next.close(&target),
+            "browser.tab.close" => {
+                #[cfg(all(feature = "browser", target_os = "linux"))]
+                let opener = (next.selected == target).then(|| {
+                    self.browsers.get(&pane)?.view.read(cx).popup_opener(&target)
+                }).flatten();
+                let closed = next.close(&target);
+                #[cfg(all(feature = "browser", target_os = "linux"))]
+                if closed && let Some(opener) = opener { next.select(opener); }
+                closed
+            },
             "browser.tab.move" => {
                 let index = args.get("index").and_then(Value::as_u64).ok_or("browser.tab.move index must be a nonnegative integer")?;
                 next.move_to(&target, index as usize)

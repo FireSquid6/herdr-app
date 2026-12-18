@@ -126,6 +126,10 @@ memory only; private and remote panes do not participate.
 between local workspace-profile panes. It focuses the destination, removes an
 empty source pane, revokes the moved tab's grants, and returns its destination
 `pane` and `tab` IDs (the tab ID can change to avoid a collision).
+Local page middle-click and Ctrl-click open background tabs; activated new-window
+links and popups open in the same pane/profile with Chromium's normal opener
+rules. Unsolicited popups and external protocols are blocked. Paired and SSH
+workers do not open popups on the viewer.
 The `browser` section of `keys.json` binds Ctrl+T/W, Ctrl+Tab/Shift+Tab, and
 Ctrl+L to new/close, next/previous and focus address in the page or address
 field. Explicit global and layout bindings override these; unchanged shipped

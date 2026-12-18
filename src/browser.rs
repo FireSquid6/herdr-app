@@ -9,6 +9,7 @@ mod context_menu;
 mod favicon;
 mod pane;
 mod policy;
+mod popup;
 mod surface;
 pub(crate) mod worker;
 use cef::{ImplBrowser, ImplBrowserHost, ImplRequestContext};
@@ -88,6 +89,8 @@ struct State {
 }
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    // OnAfterCreated runs inside the CEF pump while STATE is borrowed.
+    static CREATED_POPUPS: RefCell<Vec<Page>> = const { RefCell::new(Vec::new()) };
     static CLIPBOARD: RefCell<ClipboardRuntime> = RefCell::new(ClipboardRuntime::default());
 }
 #[derive(Default)]
@@ -254,6 +257,10 @@ impl State {
     }
 }
 
+fn register_popup(workspace: String, browser: cef::Browser, shared: Arc<bridge::Callbacks>) {
+    CREATED_POPUPS.with_borrow_mut(|pages| pages.push(Page { workspace, browser, shared }));
+}
+
 fn pump_engine() -> bool {
     STATE.with_borrow_mut(|state| {
         if let Some(state) = state {
@@ -265,6 +272,7 @@ fn pump_engine() -> bool {
                 tracing::info!("native browser foreground pump started");
             }
             cef::do_message_loop_work();
+            CREATED_POPUPS.with_borrow_mut(|pages| state.pages.append(pages));
             if !state.ready.ready.load(Ordering::Acquire)
                 && state.last_readiness_warning.elapsed() >= Duration::from_secs(5)
             {
@@ -293,6 +301,7 @@ fn pump() {
     // The helper must not initialize CEF in a remote/no-page session. Its CEF
     // callbacks touch mailboxes only; advance outside the runtime state borrow.
     if pump_engine() {
+        popup::prune();
         CLIPBOARD.with_borrow_mut(|state| {
             if !state.attempted && !state.shutting_down {
                 state.attempted = true;

@@ -263,6 +263,7 @@ impl BrowserPane {
         } else {
             let frame = browser
                 .as_ref()
+                .filter(|b| b.is_valid() != 0)
                 .and_then(|b| b.main_frame())
                 .context("Page not ready")?;
             let url = cef::CefString::from(&frame.url()).to_string();

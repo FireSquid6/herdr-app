@@ -1,4 +1,4 @@
-use super::surface::{Geometry, Mailbox, frame_len};
+use super::{popup, surface::{Geometry, Mailbox, frame_len}};
 use cef::{rc::Rc as _, *};
 
 use std::sync::{
@@ -23,6 +23,8 @@ pub struct LoadStatus {
 #[derive(Default)]
 pub struct Callbacks {
     pub skip_favicons: bool,
+    pub popup_workspace: Option<String>,
+    pub popup_opener: Option<i32>,
     pub mailbox: Mailbox,
     pub geometry: Mutex<Geometry>,
     pub ready: AtomicBool,
@@ -38,6 +40,14 @@ pub struct Callbacks {
 }
 
 impl Callbacks {
+    pub fn page(workspace: Option<String>, hidden: bool, popup_opener: Option<i32>) -> Arc<Self> {
+        let mut shared = Self::default();
+        shared.popup_workspace = workspace;
+        shared.popup_opener = popup_opener;
+        shared.hidden.store(hidden, Ordering::Release);
+        Arc::new(shared)
+    }
+
     /// Revoke before hiding, navigating, closing or replacing the native owner.
     pub fn invalidate_editing(&self) {
         self.editing_active.store(false, Ordering::Release);
@@ -76,13 +86,40 @@ wrap_render_handler! {
     }
 }
 wrap_life_span_handler! {
-    pub struct Lifetime { shared: Arc<Callbacks> }
+    pub struct Lifetime { shared: Arc<Callbacks>, opener: Option<(i32, i32)> }
     impl LifeSpanHandler {
-        fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _id: i32,
-            _url: Option<&CefString>, _name: Option<&CefString>, _disposition: WindowOpenDisposition,
-            _gesture: i32, _features: Option<&PopupFeatures>, _info: Option<&mut WindowInfo>,
-            _client: Option<&mut Option<Client>>, _settings: Option<&mut BrowserSettings>,
-            _extra: Option<&mut Option<DictionaryValue>>, _access: Option<&mut i32>) -> i32 { 1 }
+        fn on_before_popup(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, id: i32,
+            url: Option<&CefString>, _name: Option<&CefString>, disposition: WindowOpenDisposition,
+            gesture: i32, _features: Option<&PopupFeatures>, info: Option<&mut WindowInfo>,
+            client: Option<&mut Option<Client>>, settings: Option<&mut BrowserSettings>,
+            _extra: Option<&mut Option<DictionaryValue>>, _no_javascript_access: Option<&mut i32>) -> i32 {
+            let (Some(browser), Some(frame), Some(info), Some(client), Some(settings), Some(workspace)) =
+                (browser, frame, info, client, settings, &self.shared.popup_workspace) else { return 1 };
+            let url = url.map(|url| url.to_string()).filter(|url| !url.is_empty())
+                .unwrap_or_else(|| "about:blank".into());
+            if !popup::enqueue(&self.shared, browser, frame, &url, disposition, gesture, popup::Page::Creating(id)) {
+                return 1;
+            }
+            let opener = browser.identifier();
+            let shared = Callbacks::page(Some(workspace.clone()), true, Some(opener));
+            *info = WindowInfo::default().set_as_windowless(0);
+            *settings = page_settings();
+            // Keep Chromium's opener/noopener decision and inherited RequestContext.
+            *client = Some(page_client(shared, Some((opener, id))));
+            0
+        }
+
+        fn on_before_popup_aborted(&self, browser: Option<&mut Browser>, id: i32) {
+            if let Some(browser) = browser { popup::aborted(browser.identifier(), id); }
+        }
+
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            let (Some((opener, popup)), Some(browser), Some(workspace)) =
+                (self.opener, browser, &self.shared.popup_workspace) else { return };
+            super::register_popup(workspace.clone(), browser.clone(), self.shared.clone());
+            if let Some(host) = browser.host() { host.was_hidden(1); }
+            popup::created(opener, popup, popup::NativePage { browser: browser.clone(), shared: self.shared.clone() });
+        }
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
             tracing::info!("CEF page on_before_close");
@@ -277,10 +314,25 @@ wrap_request_handler! {
     impl RequestHandler {
         fn on_before_browse(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>, _gesture: i32, _redirect: i32) -> i32 {
             let url = request.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
-            let allowed = !self.shared.closing.load(Ordering::Acquire) && super::policy::allowed_navigation(&url);
+            let allowed = !self.shared.closing.load(Ordering::Acquire) && if self.shared.popup_opener.is_some() {
+                popup::allowed_url(&url)
+            } else {
+                super::policy::allowed_navigation(&url)
+            };
             if allowed { self.shared.invalidate_editing(); }
             tracing::info!(allowed, origin = %super::policy::diagnostic_origin(&url), "CEF before-browse policy");
             i32::from(!allowed)
+        }
+        fn on_open_urlfrom_tab(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,
+            url: Option<&CefString>, disposition: WindowOpenDisposition, gesture: i32) -> i32 {
+            if self.shared.popup_workspace.is_none() || disposition == WindowOpenDisposition::CURRENT_TAB {
+                return 0;
+            }
+            if let (Some(browser), Some(frame), Some(url)) = (browser, frame, url) {
+                popup::enqueue(&self.shared, browser, frame, &url.to_string(), disposition, gesture, popup::Page::Link);
+            }
+            // Even rejected new-tab requests must not navigate the opener.
+            1
         }
         fn resource_request_handler(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _request: Option<&mut Request>, _navigation: i32, _download: i32, _initiator: Option<&CefString>, _disable: Option<&mut i32>) -> Option<ResourceRequestHandler> { Some(Resources::new(self.shared.clone())) }
     }
@@ -406,11 +458,11 @@ wrap_app! {
     }
 }
 
-pub fn create(shared: Arc<Callbacks>, url: &str, context: &mut RequestContext) -> Option<Browser> {
-    let mut client = PageClient::new(
+fn page_client(shared: Arc<Callbacks>, opener: Option<(i32, i32)>) -> Client {
+    PageClient::new(
         Display::new(shared.clone()),
         Pixels::new(shared.clone()),
-        Lifetime::new(shared.clone()),
+        Lifetime::new(shared.clone(), opener),
         Navigation::new(shared.clone()),
         Permissions::new(),
         Dialogs::new(),
@@ -418,20 +470,25 @@ pub fn create(shared: Arc<Callbacks>, url: &str, context: &mut RequestContext) -
         Requests::new(shared.clone()),
         ContextMenus::new(shared.clone()),
         Frames::new(shared),
-    );
-    let info = WindowInfo::default().set_as_windowless(0);
-    let settings = BrowserSettings {
+    )
+}
+
+fn page_settings() -> BrowserSettings {
+    BrowserSettings {
         windowless_frame_rate: 30,
         javascript_access_clipboard: State::DISABLED,
         javascript_dom_paste: State::DISABLED,
         background_color: 0xff202028,
         ..Default::default()
-    };
+    }
+}
+
+pub fn create(shared: Arc<Callbacks>, url: &str, context: &mut RequestContext) -> Option<Browser> {
     browser_host_create_browser_sync(
-        Some(&info),
-        Some(&mut client),
+        Some(&WindowInfo::default().set_as_windowless(0)),
+        Some(&mut page_client(shared, None)),
         Some(&url.into()),
-        Some(&settings),
+        Some(&page_settings()),
         None,
         Some(context),
     )
@@ -502,7 +559,7 @@ mod context_menu_tests {
     fn native_close_invalidates_menus_immediately_not_at_next_render() {
         let shared = Arc::new(Callbacks::default());
         shared.editing_active.store(true, Ordering::Release);
-        Lifetime::new(shared.clone()).on_before_close(None);
+        Lifetime::new(shared.clone(), None).on_before_close(None);
         assert!(shared.closed.load(Ordering::Acquire));
         assert!(!shared.editing_active.load(Ordering::Acquire));
         assert_eq!(shared.editing_generation.load(Ordering::Acquire), 1);

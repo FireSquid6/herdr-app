@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Owned child</title>
+<style>
+  body { font: 20px system-ui; margin: 24px; }
+  button, input { display: block; font: inherit; margin: 12px 0; }
+</style>
+<h1 id="heading"></h1>
+<input id="focus" aria-label="Child focus probe" placeholder="Type in child">
+<button id="finish">Send result and close</button>
+<script>
+  const heading = `Owned child ${location.search.slice(1)} opener=${!!window.opener}`;
+  document.title = document.querySelector('#heading').textContent = heading;
+  document.querySelector('#focus').oninput = event => {
+    document.title = `${heading} input=${event.target.value}`;
+  };
+  document.querySelector('#finish').onclick = () => {
+    window.opener?.postMessage('owned-result', location.origin);
+    window.close();
+  };
+</script>
