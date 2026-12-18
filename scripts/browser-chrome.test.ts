@@ -63,10 +63,10 @@ test("tab strip uses explicit pane/tab targets, shrinking minimums and native fa
     { id: "a", title: "Owned title", url: "https://a.test", loading: false, favicon: "browser-favicons/owned.png" },
     { id: "b", title: "Other title", url: "https://b.test", loading: true },
   ] };
-  const names = ["View", "props", "browserState", "theme", "run", "div", "svg", "image", "h_flex", "v_flex", "Input", "BrowserPage"];
+  const names = ["View", "props", "browserState", "theme", "run", "div", "svg", "image", "h_flex", "v_flex", "Input", "BrowserPage", "Button"];
   const BrowserChrome = new Function(...names, `${source}; return BrowserChrome;`)(class {}, () => ({ pane: "pane-a" }),
     () => state, () => ({}), (name: string, args: any) => commands.push([name, args]),
-    element, element, element, element, element, { new: element }, element);
+    element, element, element, element, element, { new: element }, element, { new: (id: string) => element().id(id) });
   const chrome = new BrowserChrome();
   chrome.render();
   const find = (id: string) => elements.find(el => el.calls.id?.[0] === id);
@@ -77,7 +77,9 @@ test("tab strip uses explicit pane/tab targets, shrinking minimums and native fa
   find("browser-tab-a").calls.on_mouse_down[1]({}, cx);
   find("browser-tab-b").calls.on_mouse_up[1]({}, cx);
   expect(commands.pop()).toEqual(["browser.tab.move", { pane: "pane-a", tab: "a", index: 1 }]);
-  find("browser-tab-b").calls.on_mouse_up[1]({}, cx);
+  expect(find("browser-tab-label-a").calls.aria_selected).toEqual([true]);
+  expect(find("browser-tab-label-b").calls.role).toEqual(["tab"]);
+  find("browser-tab-label-b").calls.on_click[0]({}, cx);
   expect(commands.pop()).toEqual(["browser.tab.select", { pane: "pane-a", tab: "b" }]);
   find("browser-tab-close-b").calls.on_click[0]({}, cx);
   expect(commands.pop()).toEqual(["browser.tab.close", { pane: "pane-a", tab: "b" }]);
@@ -112,7 +114,7 @@ test("local tab chrome offers native dragging, URL recovery and an explicit move
   const host = {
     View: class {}, props: () => ({ pane: state.pane }), browserState: () => state, theme: () => ({}),
     run: (...args: unknown[]) => commands.push(args), div: el, svg: el, h_flex: el, v_flex: el,
-    Input: { new: el }, BrowserPage: el,
+    Input: { new: el }, BrowserPage: el, Button: { new: (id: string) => el().id(id) },
     BrowserTabHandle: (pane: string, tab: string) => el().id(`native-${pane}-${tab}`),
   };
   const Chrome = new Function(...Object.keys(host), `${source}; return BrowserChrome;`)(...Object.values(host));
@@ -129,7 +131,7 @@ test("local tab chrome offers native dragging, URL recovery and an explicit move
     ["browser.tab.move_to_pane", { pane: "source", tab: "a", target: "destination" }],
   ]);
   state.can_reopen_tab = false;
-  expect(find(chrome.render(), "browser-tab-reopen")!.calls.on_click).toBeUndefined();
+  expect(find(chrome.render(), "browser-tab-reopen")!.calls.disabled).toEqual([true]);
 });
 
 test("owned native-acceptance fixture queues explicit tab ownership before each page action", () => {
@@ -196,6 +198,7 @@ function fixture(context: any) {
   const values = {
     View: class {}, div: element, svg: element, v_flex: element, h_flex: element,
     InputState: { new: () => input }, Input: { new: element }, BrowserPage: element,
+    Button: { new: (id: string) => element().id(id) },
     props: () => ({ pane: "p1" }), browserState: () => state, theme: () => ({}),
     run: (...args: any[]) => events.push(args), nextCommand: () => new Promise(() => {}),
   };
