@@ -173,7 +173,7 @@ export default class BrowserChrome extends View {
         .when(Boolean(s.move_targets?.length), el => el.child(this.button("browser-tab-move-pane", "panel-right", "Move Tab to Browser Pane", allowed,
           (_e, cx) => { this.moveTab = s.selected_tab; cx.notify(); })))
         .child(this.button("browser-tab-reopen", "clock", s.can_reopen_tab ? "Reopen Closed Tab" : "No recently closed tabs to reopen", allowed && s.can_reopen_tab, action("tab.reopen")))
-        .when(allowed && !s.remote && s.owner && s.url !== "about:blank", el => el
+        .when(allowed && !s.remote && !s.error && s.owner && s.url !== "about:blank", el => el
           .child(this.button("browser-devtools", "devtools", "DevTools (local tab)", true,
             () => run("browser.devtools", { pane: s.pane, tab: s.selected_tab }))))
         .child(this.button("browser-pane-menu", "layers", "Pane menu", true,
