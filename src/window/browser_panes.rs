@@ -1028,12 +1028,19 @@ impl AppWindow {
                 if keys.pending_focus.take().is_some_and(|focus| !focus.is_focused(window)) {
                     keys.pending.clear();
                 }
-                let Some((pane, _)) = this.browsers.iter().find(|(_, slot)| {
+                let Some((pane, slot)) = this.browsers.iter().find(|(_, slot)| {
                     slot.view.read(cx).focus_handle(cx).contains_focused(window, cx)
                 }) else { return };
                 let (matched, action) = keys.action(&event.keystroke, &this.layout_name);
                 if !keys.pending.is_empty() { keys.pending_focus = window.focused(cx); }
-                if !matched { return; }
+                if !matched {
+                    if event.keystroke.key == "tab"
+                        && slot.view.update(cx, |view, cx| view.local_page_tab(mods, window, cx))
+                    {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 cx.stop_propagation();
                 let Some(action) = action else { return };
                 let (name, mut args) = if let Ok(value) = serde_json::from_str(&action) {

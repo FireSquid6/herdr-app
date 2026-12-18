@@ -928,6 +928,10 @@ The main ones:
   change separately approved agent uploads.
   The global `browser_chrome` mod owns the horizontal title/favicon/loading/close/+
   strip; drag between tabs to reorder. Tabs shrink to a minimum then scroll.
+  The shipped chrome exposes named keyboard stops and tab/loading state to
+  assistive technology. The Linux browser build also exposes the visible local
+  page through AT-SPI (common roles, names, values, state, focus and supported
+  activation); remote pixels and agent snapshots are not platform AX trees.
   `browserState(pane)` / `BrowserPage(pane)` describe/render the selected tab;
   state also provides `tabs`, `active_tab` and its alias `selected_tab`. Loaded inactive tabs stay alive
   with their JS/forms/history but do not upload hidden frames. Layout documents

@@ -1,7 +1,7 @@
 // Trusted, globally selected browser chrome. Clone this mod and select it with
 // settings.json's browser_chrome; the page is only a native composition slot.
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex, v_flex, InputState, Input } from "gpui-base";
+import { h_flex, v_flex, Button, InputState, Input } from "gpui-base";
 import { BrowserPage, BrowserTabHandle } from "herdr-browser";
 import { browserState, props, focused, theme, run, nextCommand } from "herdr";
 
@@ -38,17 +38,18 @@ export default class BrowserChrome extends View {
   }
   button(id, icon, title, enabled, action) {
     const t = theme();
-    return div().id(id).size(28).flex_none().flex().items_center().justify_center()
-      .rounded(6).text_color(t.muted).tooltip(title).opacity(enabled ? 1 : 0.35)
-      .when(enabled, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)).on_click(action))
+    return Button.new(id).size(28).flex_none().rounded(6).text_color(t.muted)
+      .accessibility_label(title).tooltip(title).disabled(!enabled).opacity(enabled ? 1 : 0.35)
+      .focus(s => s.bg(t.selected)).hover(s => s.bg(t.hover).text_color(t.foreground)).on_click(action)
       .child(icon === "plus" ? "+" : icon === "devtools" ? "‹/›" : svg(icon === "refresh" ? "frame/settings/refresh.svg" : `mods/workspace-chrome/${icon}.svg`).size(15));
   }
   contextMenu(s) {
     const menu = s.context;
     if (!menu) return null;
     const address = menu.source === "address";
-    const item = (id, label, action) => div().id(`browser-context-${id}`).px(12).py(7).cursor_pointer()
-      .hover(el => el.bg(theme().hover))
+    const item = (id, label, action) => Button.new(`browser-context-${id}`).role("menu_item")
+      .accessibility_label(label).px(12).py(7).justify_start()
+      .focus(el => el.bg(theme().selected)).hover(el => el.bg(theme().hover))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click(() => {
         // Keep the exact UTF-16 selection the address menu was opened for.
@@ -78,7 +79,8 @@ export default class BrowserChrome extends View {
       if (s.can_forward) rows.push(item("forward", "Forward", "forward"));
       rows.push(item("reload", "Reload", "reload"));
     }
-    return v_flex().id("browser-context-menu").absolute().top(address ? 42 : 80).right(8).w(240)
+    return v_flex().id("browser-context-menu").role("menu").accessibility_label(address ? "Address actions" : "Page actions")
+      .absolute().top(address ? 42 : 80).right(8).w(240)
       .bg(theme().chrome).border_1().border_color(theme().border).rounded(8).py(4)
       .on_mouse_down_out(() => run("browser.context_action", { pane: s.pane, token: menu.token, action: "dismiss" }))
       .children(rows);
@@ -96,6 +98,36 @@ export default class BrowserChrome extends View {
             close(e, cx);
             if (tab) run("browser.tab.move_to_pane", { pane: s.pane, tab, target });
           }).child(label))));
+  }
+  tab(s, tab, index, width) {
+    const t = theme();
+    const title = tab.url === "about:blank" ? "New tab" : (tab.title || tab.url || "New tab");
+    const selected = tab.id === s.selected_tab;
+    return h_flex().id(`browser-tab-${tab.id}`).w(width).min_w(90).flex_shrink(0)
+      .h(29).px(4).gap(3).items_center().rounded(6).bg(selected ? t.raised : t.chrome)
+      .when(!s.can_drag_tabs, el => el
+        .on_mouse_down("left", () => { this.pressedTab = tab.id; })
+        .on_mouse_up("left", (_e, cx) => {
+          const from = this.pressedTab; this.pressedTab = null;
+          cx.stop_propagation();
+          if (!s.closed && from && from !== tab.id) run("browser.tab.move", { pane: s.pane, tab: from, index });
+        }))
+      .child(h_flex().id(`browser-tab-label-${tab.id}`).relative().h_full().flex_1().min_w(0).gap(5).px(4).items_center().rounded(4)
+        .text_size(12).role("tab").aria_selected(selected)
+        .accessibility_label(tab.loading ? `${title}, loading` : title)
+        .when(!s.closed, el => el.tab_index(0).focus(s => s.bg(t.selected))
+          .on_click(() => run("browser.tab.select", { pane: s.pane, tab: tab.id })))
+        .when(Boolean(tab.favicon), el => el.child(image(tab.favicon).size(14).flex_none()))
+        .when(tab.loading, el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().spin(900)))
+        .child(div().flex_1().min_w(0).truncate().child(title))
+        .when(s.can_drag_tabs === true, el => el.tooltip("Drag to move; drop at a pane edge to split")
+          .child(BrowserTabHandle(s.pane, tab.id).absolute().inset_0())))
+      .child(Button.new(`browser-tab-close-${tab.id}`).size(20).flex_none().rounded(4)
+        .accessibility_label(`Close tab: ${title}`).disabled(s.closed).focus(s => s.bg(t.selected))
+        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.pressedTab = null; })
+        .on_mouse_up("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); run("browser.tab.close", { pane: s.pane, tab: tab.id }); })
+        .child(svg("mods/pane/close.svg").size(12)));
   }
   render() {
     const t = theme();
@@ -116,31 +148,12 @@ export default class BrowserChrome extends View {
           .on_size_change((size, cx) => {
             if (this.tabViewportWidth !== size.width) { this.tabViewportWidth = size.width; cx.notify(); }
           })
-          .child(h_flex().id("browser-tab-scroll").w_full().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar()
-          .children((s.tabs ?? []).map((tab, index) => h_flex().id(`browser-tab-${tab.id}`)
-            .relative().w(tabWidth).min_w(90).flex_shrink(0).h(29).px(8).gap(5).items_center().rounded(6)
-            .bg(tab.id === s.selected_tab ? t.raised : t.chrome).text_size(12)
-            .when(!s.can_drag_tabs, el => el
-              .on_mouse_down("left", () => { this.pressedTab = tab.id; })
-              .on_mouse_up("left", (_e, cx) => {
-                cx.stop_propagation();
-                const from = this.pressedTab; this.pressedTab = null;
-                if (s.closed) return;
-                if (from && from !== tab.id) run("browser.tab.move", { pane: s.pane, tab: from, index });
-                else run("browser.tab.select", { pane: s.pane, tab: tab.id });
-              }))
-            .when(Boolean(tab.favicon), el => el.child(image(tab.favicon).size(14).flex_none()))
-            .when(tab.loading, el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().spin(900)))
-            .child(div().flex_1().min_w(0).truncate().child(tab.url === "about:blank" ? "New tab" : (tab.title || tab.url || "New tab")))
-            .when(s.can_drag_tabs === true, el => el.tooltip("Drag to move; drop at a pane edge to split")
-              .child(BrowserTabHandle(s.pane, tab.id).absolute().inset_0()))
-            .child(div().id(`browser-tab-close-${tab.id}`).relative().flex_none().cursor_pointer()
-              .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.pressedTab = null; })
-              .on_mouse_up("left", (_e, cx) => cx.stop_propagation())
-              .on_click((_e, cx) => { cx.stop_propagation(); if (!s.closed) run("browser.tab.close", { pane: s.pane, tab: tab.id }); })
-              .child(svg("mods/pane/close.svg").size(12)))))))
+          .child(h_flex().id("browser-tab-scroll").role("tab_list").accessibility_label("Browser tabs")
+            .w_full().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar()
+            .children((s.tabs ?? []).map((tab, index) => this.tab(s, tab, index, tabWidth)))))
         .child(this.button("browser-tab-new", "plus", "New tab", allowed, action("tab.new"))))
-      .child(h_flex().id("browser-toolbar").flex_none().p(6).gap(4).items_center().bg(t.chrome)
+      .child(h_flex().id("browser-toolbar").role("toolbar").accessibility_label("Browser controls")
+        .flex_none().p(6).gap(4).items_center().bg(t.chrome)
         .child(this.button("browser-back", "chevron-left", "Back", allowed && s.can_back, action("back")))
         .child(this.button("browser-forward", "chevron-right", "Forward", allowed && s.can_forward, action("forward")))
         .child(this.button("browser-reload-stop", s.loading ? "x" : "refresh", s.loading ? "Stop" : "Reload", allowed, action(s.loading ? "stop" : "reload")))
@@ -153,7 +166,8 @@ export default class BrowserChrome extends View {
             this.addressMenu = { owner: s.owner, value: this.input.value(), ...range };
             run("browser.address_context", { pane: s.pane, owner: s.owner, selection: range.start !== range.end });
           }))
-          .child(Input.new(this.input).id("browser-address").w_full().min_w(0).h(30).px(10).rounded(8)
+          .child(Input.new(this.input).id("browser-address").accessibility_label("Search or enter address")
+            .w_full().min_w(0).h(30).px(10).rounded(8)
             .border_1().border_color(this.editing ? t.accent : t.border).bg(t.input).text_color(t.foreground).text_size(13)))
         .when(Boolean(s.move_targets?.length), el => el.child(this.button("browser-tab-move-pane", "panel-right", "Move Tab to Browser Pane", allowed,
           (_e, cx) => { this.moveTab = s.selected_tab; cx.notify(); })))
@@ -163,7 +177,8 @@ export default class BrowserChrome extends View {
             () => run("browser.devtools", { pane: s.pane, tab: s.selected_tab }))))
         .child(this.button("browser-pane-menu", "layers", "Pane menu", true,
           () => run("pane.menu", { pane: s.pane })))
-        .when(s.loading, el => el.child(svg("mods/workspace-chrome/spinner.svg").size(14).flex_none().text_color(t.accent).spin(900).tooltip("Loading…"))))
+        .when(s.loading, el => el.child(div().id("browser-loading").role("status").accessibility_label("Page loading")
+          .child(svg("mods/workspace-chrome/spinner.svg").size(14).flex_none().text_color(t.accent).spin(900).tooltip("Loading…")))))
       .child(div().flex_none().px(10).py(4).text_size(11).text_color(t.dim)
         .child(`Workspace: ${s.workspace} · ${s.remote ? `Remote networking · localhost is ${s.remote_machine || "the remote machine"}` : "Local networking · localhost is this computer"}`))
       .when(Boolean(s.error), el => el.child(div().p(12).text_size(13).child(s.error)))

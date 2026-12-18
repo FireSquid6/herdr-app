@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Herdr local accessibility fixture</title>
+<main>
+  <h1>Planet registration</h1>
+  <label>Nickname <input value="Aster" required></label>
+  <p><label><input type="checkbox"> Send updates</label></p>
+  <button type="button" id="register">Register planet</button>
+  <button type="button" disabled>Unavailable action</button>
+  <a href="?page=done">Next document</a>
+  <p id="result" role="status"></p>
+</main>
+<script>
+  if (location.search) {
+    document.title = "Herdr replacement document";
+    document.querySelector("main").innerHTML = "<h1>Registration complete</h1>";
+  } else {
+    document.querySelector("#register").onclick = () => {
+      document.querySelector("#result").textContent = "Planet registered";
+    };
+  }
+</script>
+</html>

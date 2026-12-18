@@ -1,5 +1,6 @@
 //! Experimental Linux Wayland CPU/offscreen browser. Sandbox settings remain on;
 //! this module is not a claim of a completed runtime sandbox/performance audit.
+mod accessibility;
 mod arguments;
 mod automation;
 mod bridge;

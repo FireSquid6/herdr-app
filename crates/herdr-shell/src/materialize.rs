@@ -1142,7 +1142,7 @@ fn materialize_component(
         | Component::DockContent
         | Component::VirtualList(_)
         | Component::List(_) => materialize_dock_or_list(runtime, component, parts, window, cx),
-        Component::Input(handle) => materialize_input(runtime, handle, parts),
+        Component::Input(handle) => materialize_input(runtime, handle, parts, cx),
         Component::OtpInput(_)
         | Component::Textarea(_)
         | Component::Editor(_)
@@ -1891,6 +1891,7 @@ fn materialize_input(
     runtime: &Rc<ShellRuntime>,
     handle: u64,
     parts: Box<MaterializeParts>,
+    cx: &mut App,
 ) -> AnyElement {
     let MaterializeParts {
         refinement,
@@ -1899,14 +1900,21 @@ fn materialize_input(
         children,
         ..
     } = *parts;
-    // An input's focus belongs to its `InputState`, which is what
-    // `on_mouse_down` below hands it. A second handle on the frame
-    // would be a focus target the caret never follows.
+    // Name the actual editor, not a second control that never owns focus.
     warn_unhonoured_a11y(&behavior, "Input", &[]);
     let Some(state) = runtime.entities().input(handle) else {
         tracing::error!("input handle {handle} is no longer live");
         return div().into_any_element();
     };
+    let named = behavior.accessibility_label.is_some();
+    if let Some(label) = behavior.accessibility_label {
+        state.update(cx, |state, _| {
+            state.set_accessibility(
+                gpui_base::input::InputAccessibility::new(Some(gpui::Role::TextInput))
+                    .with_label(Some(label)),
+            );
+        });
+    }
 
     // `InputBase` rather than a bare `div`: it is the foundational input
     // frame, so it carries the input semantics, the focused state style
@@ -1932,6 +1940,9 @@ fn materialize_input(
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             focus_target.update(cx, |state, cx| state.focus(window, cx));
         });
+    if named {
+        frame = frame.role(None::<gpui::Role>).semantic_owner(state.entity_id());
+    }
 
     frame.style().refine(&refinement);
     frame.extend(children);

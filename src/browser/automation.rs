@@ -161,7 +161,7 @@ fn unwrap_result(method: &str, mut result: Value, explicit_eval: bool) -> Result
     Ok(result)
 }
 
-// Clipboard fences count up from one. Keep a separate, process-wide high range.
+// Clipboard fences count up from one. Agent and local AT commands share a separate high range.
 static NEXT_ID: AtomicI32 = AtomicI32::new(1 << 30);
 pub(super) fn next_id() -> Result<i32> {
     NEXT_ID

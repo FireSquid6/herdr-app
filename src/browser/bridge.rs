@@ -3,7 +3,7 @@ use cef::{rc::Rc as _, *};
 
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, Ordering},
 };
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -41,6 +41,7 @@ pub struct Callbacks {
     pub hidden: AtomicBool,
     pub paint_seen: AtomicBool,
     pub editing_active: AtomicBool,
+    pub take_focus: AtomicI8,
     pub page_context: Mutex<Option<super::context_menu::PageContext>>,
     pub editing_generation: AtomicU64,
     pub(super) files: Option<Mutex<super::files::Files>>,
@@ -418,8 +419,17 @@ wrap_frame_handler! {
         }
     }
 }
+wrap_focus_handler! {
+    pub struct PageFocus { shared: Arc<Callbacks> }
+    impl FocusHandler {
+        fn on_take_focus(&self, _browser: Option<&mut Browser>, next: i32) {
+            self.shared.take_focus.store(if next != 0 { 1 } else { -1 }, Ordering::Release);
+        }
+    }
+}
+
 wrap_client! {
-    pub struct PageClient { display: DisplayHandler, pixels: RenderHandler, lifetime: LifeSpanHandler, navigation: LoadHandler, permissions: PermissionHandler, dialogs: DialogHandler, downloads: DownloadHandler, requests: RequestHandler, menus: ContextMenuHandler, frames: FrameHandler }
+    pub struct PageClient { display: DisplayHandler, pixels: RenderHandler, lifetime: LifeSpanHandler, navigation: LoadHandler, permissions: PermissionHandler, dialogs: DialogHandler, downloads: DownloadHandler, requests: RequestHandler, menus: ContextMenuHandler, frames: FrameHandler, focus: FocusHandler }
     impl Client {
         fn display_handler(&self) -> Option<DisplayHandler> { Some(self.display.clone()) }
         fn render_handler(&self) -> Option<RenderHandler> { Some(self.pixels.clone()) }
@@ -430,6 +440,7 @@ wrap_client! {
         fn request_handler(&self) -> Option<RequestHandler> { Some(self.requests.clone()) }
         fn permission_handler(&self) -> Option<PermissionHandler> { Some(self.permissions.clone()) }
         fn frame_handler(&self) -> Option<FrameHandler> { Some(self.frames.clone()) }
+        fn focus_handler(&self) -> Option<FocusHandler> { Some(self.focus.clone()) }
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(self.menus.clone()) }
     }
 }
@@ -511,7 +522,8 @@ fn page_client(shared: Arc<Callbacks>, opener: Option<(i32, i32)>) -> Client {
         super::files::Downloads::new(shared.clone()),
         Requests::new(shared.clone()),
         ContextMenus::new(shared.clone()),
-        Frames::new(shared),
+        Frames::new(shared.clone()),
+        PageFocus::new(shared),
     )
 }
 

@@ -1,3 +1,4 @@
+mod accessibility;
 mod agents;
 mod devtools;
 mod files;
@@ -105,6 +106,7 @@ pub struct BrowserPane {
     viewer: Option<remote::Viewer>,
     focus: FocusHandle,
     page_focus: FocusHandle,
+    accessibility: Option<super::accessibility::Projection>,
     closed: bool,
     visible: bool,
     status: super::bridge::LoadStatus,
@@ -138,6 +140,7 @@ impl BrowserPane {
         })
         .detach();
         cx.on_focus(&page_focus, window, |this, _, _| {
+            this.shared.take_focus.store(0, Ordering::Release);
             this.shared.editing_active.store(true, Ordering::Release);
             if let Some(host) = this.host() {
                 host.set_focus(1);
@@ -146,6 +149,7 @@ impl BrowserPane {
         .detach();
         cx.on_blur(&page_focus, window, |this, _, cx| {
             this.shared.forget_file_gesture();
+            this.shared.take_focus.store(0, Ordering::Release);
             this.invalidate_editing();
             this.refresh_chrome(cx);
             if let Some(host) = this.host() {
@@ -210,6 +214,7 @@ impl BrowserPane {
             viewer: None,
             focus,
             page_focus,
+            accessibility: None,
             closed: false,
             visible: true,
             status: super::bridge::LoadStatus::default(),
@@ -417,6 +422,8 @@ impl BrowserPane {
         if !visible {
             self.shared.abandon_file_prompt();
             self.close_devtools(window, cx);
+            self.clear_accessibility(cx);
+            self.shared.take_focus.store(0, Ordering::Release);
             self.shared.mailbox.take();
         }
         self.publish_chrome();
@@ -426,6 +433,7 @@ impl BrowserPane {
     /// CEF's runtime registry retains the browser only until OnBeforeClose.
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.evict_inactive_images(window);
+        self.clear_accessibility(cx);
         self.begin_close();
         self.chrome = None;
         if let Some(image) = self.surface.borrow_mut().image.take() {
@@ -440,6 +448,7 @@ impl BrowserPane {
         self.invalidate_editing();
         self.closed = true;
         self.devtools = None;
+        self.accessibility = None;
         self.agents.clear();
         if self.options.tabs.ephemeral && !self.options.remote { super::release_memory_context(&self.options.pane); }
         self.viewer = None;
@@ -478,6 +487,7 @@ impl BrowserPane {
         self.user_takeover(cx);
         self.invalidate_editing();
         self.shared.abandon_file_prompt();
+        self.clear_accessibility(cx);
         // A completed load may still be waiting for the next UI tick.
         if let Ok(mut pending) = self.shared.navigated.lock() { pending.take(); }
         self.home = None;
@@ -507,6 +517,7 @@ impl BrowserPane {
         self.invalidate_editing();
         self.shared.abandon_file_prompt();
         self.refresh_chrome(cx);
+        self.clear_accessibility(cx);
         self.remote_command("back");
         if let Some(b) = self.live_browser() {
             b.go_back();
@@ -518,6 +529,7 @@ impl BrowserPane {
         self.invalidate_editing();
         self.shared.abandon_file_prompt();
         self.refresh_chrome(cx);
+        self.clear_accessibility(cx);
         self.remote_command("forward");
         if let Some(b) = self.live_browser() {
             b.go_forward();
@@ -536,6 +548,7 @@ impl BrowserPane {
         self.invalidate_editing();
         self.shared.abandon_file_prompt();
         self.refresh_chrome(cx);
+        self.clear_accessibility(cx);
         self.remote_command("reload");
         if let Some(b) = self.live_browser() {
             b.reload();
@@ -706,6 +719,7 @@ impl BrowserPane {
             }
             self.geometry = geometry;
         }
+        self.drain_page_focus(window, cx);
         self.drain_editing(window, cx);
         self.pump_drag();
         self.drain_clipboard(window, cx);
@@ -730,6 +744,7 @@ impl BrowserPane {
                 cx.notify();
             }
         }
+        self.tick_accessibility(window, cx);
         while self.shared.mailbox.wake.try_recv().is_ok() {}
         if let Some(frame) = self.shared.mailbox.take() {
             if self.visible && geometry.accepts(frame.width, frame.height) {
@@ -786,13 +801,23 @@ impl BrowserPane {
         let paint = self.surface.clone();
         let shared = self.shared.clone();
         let local = !self.options.remote;
-        let owner = cx.weak_entity();
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let bindings = actions.clone();
+        let owner = cx.entity().downgrade();
+        let page_focus = self.page_focus.clone().tab_stop(!self.options.remote);
         let content = div()
             .id("browser")
+            .role(Role::WebView)
+            .aria_label(if self.options.remote { "Remote browser page" } else { "Browser page" })
+            .when_some(self.accessibility_tree(), |el, (projection, tree)| {
+                el.a11y_synthetic_children(move |builder| {
+                    tree.mount(projection, builder, &mut bindings.borrow_mut());
+                })
+            })
             .size_full()
             .min_h_0()
             .overflow_hidden()
-            .track_focus(&self.page_focus)
+            .track_focus(&page_focus)
             .when(local, |el| el
                 .on_any_mouse_down(cx.listener(Self::pointer_down))
                 .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, _| {
@@ -882,6 +907,8 @@ impl BrowserPane {
             }))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
                 this.remote_key(&event.keystroke, false);
+                if !this.options.remote && event.keystroke.key == "tab"
+                    && accessibility::is_page_tab(&event.keystroke.modifiers) { return; }
                 if let (Some(host), Some(code)) = (
                     this.host(),
                     super::surface::logical_key(&event.keystroke.key),
@@ -916,6 +943,12 @@ impl BrowserPane {
                     move |bounds, hitbox, window, cx| {
                         if let Some(hitbox) = hitbox {
                             let _ = owner.update(cx, |this, cx| this.paint_local_input(hitbox, window, cx));
+                        }
+                        for (id, target) in actions.borrow_mut().drain(..) {
+                            let owner = owner.clone();
+                            window.on_a11y_action(id, target.action, move |_, window, cx| {
+                                let _ = owner.update(cx, |this, cx| this.accessibility_action(target, window, cx));
+                            });
                         }
                         if let Some(image) = &paint.borrow().image {
                             let started = super::perf::start();
