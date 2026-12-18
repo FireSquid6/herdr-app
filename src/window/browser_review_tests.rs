@@ -307,6 +307,50 @@ fn browser_tab_model_commands(cx: &mut TestAppContext) {
     });
 }
 
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[test]
+fn browser_live_move_checks_owners_and_removes_empty_pane() {
+    in_own_process("browser_live_move_model");
+}
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[gpui::test]
+fn browser_live_move_model(cx: &mut TestAppContext) {
+    if !running_alone("browser_live_move_model") { return; }
+    let (view, cx) = review_browser_window(cx);
+    view.update_in(cx, |this, window, cx| {
+        for (_, slot) in this.browsers.drain() { slot.view.update(cx, |v, cx| v.close(window, cx)); }
+        this.runtime = None;
+        this.model.space_mut("s").unwrap().machine = None;
+        this.documents.entry("".into()).or_default().available = true;
+        for (workspace, tab, pane) in [("s", "target-tab", "target"), ("other", "other-tab", "other-page")] {
+            let node = super::Node::block(pane, super::Content::Browser { url:"https://target.test/".into(), tabs:Default::default() });
+            let tab = super::Tab::with_pane(tab, "Browser", node);
+            if workspace == "s" { this.model.add_tab(workspace, tab); }
+            else { this.model.add_space(workspace, "Other", "", tab); }
+        }
+        let source = this.model.tab("tab").unwrap().root.clone();
+        for target in ["other-page", "missing", "term", "page"] {
+            let reply = this.run_as("browser.tab.move_to_pane", json!({"pane":"page","target":target}), false, window, cx);
+            assert!(reply["error"].is_string(), "{target}: {reply}");
+            assert_eq!(this.model.tab("tab").unwrap().root, source);
+        }
+        let moved = this.run_as("browser.tab.move_to_pane", json!({"pane":"page","target":"target"}), false, window, cx);
+        assert!(moved["error"].is_null(), "{moved}");
+        assert_ne!(moved["tab"], "initial", "two legacy initial tabs cannot alias");
+        let node = this.model.tab("target-tab").unwrap().root.find("target").unwrap();
+        let Some(super::Content::Browser { tabs, url }) = node.content() else { panic!() };
+        assert_eq!(tabs.items.len(), 2);
+        assert_eq!(tabs.items[0].url, "https://target.test/");
+        assert_eq!(url, "https://example.com");
+        assert_eq!(moved["tab"], tabs.selected);
+        assert_eq!(this.model.focused_pane().as_deref(), Some("target"));
+        assert!(this.model.tab_of("page").is_none());
+        assert!(this.model.tab_of("term").is_some());
+        assert!(!this.closed_browser_urls.contains_key("s"), "moving is not closing a URL");
+    });
+}
+
 #[test]
 fn restored_browser_tabs_are_manageable_without_native_pages() {
     in_own_process("browser_tabs_restored_commands");

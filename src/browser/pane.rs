@@ -32,7 +32,7 @@ struct Surface {
     image: Option<Arc<RenderImage>>,
     bounds: Bounds<Pixels>,
 }
-struct InactivePage {
+pub(crate) struct InactivePage {
     uploads: u64,
     surface: Rc<RefCell<Surface>>,
     shared: Arc<Callbacks>,
@@ -42,6 +42,22 @@ struct InactivePage {
     geometry: Geometry,
     url: String,
     error: Option<String>,
+}
+
+impl InactivePage {
+    fn blank(url: &str) -> Self {
+        Self {
+            uploads: 0,
+            surface: Rc::new(RefCell::new(Surface::default())),
+            shared: Arc::new(Callbacks::default()),
+            browser: None,
+            viewer: None,
+            status: Default::default(),
+            geometry: Default::default(),
+            url: url.into(),
+            error: None,
+        }
+    }
 }
 
 struct AddressContext {
@@ -68,6 +84,7 @@ pub struct BrowserPane {
     address_context: Option<AddressContext>,
     can_open_link_in_tab: bool,
     can_reopen_tab: bool,
+    move_targets: Vec<(String, String)>,
     uploads: u64,
     tabs: crate::browser_tabs::BrowserTabs,
     inactive: std::collections::HashMap<String, InactivePage>,
@@ -183,6 +200,7 @@ impl BrowserPane {
             address_context: None,
             can_open_link_in_tab: true,
             can_reopen_tab: false,
+            move_targets: Vec::new(),
         };
         view.publish_chrome();
         view
@@ -214,27 +232,10 @@ impl BrowserPane {
             self.invalidate_editing();
             let was_visible = self.visible;
             self.set_visible(false, window, cx);
-            let next = self.inactive.remove(&tabs.selected).unwrap_or_else(|| InactivePage {
-                uploads: 0,
-                surface: Rc::new(RefCell::new(Surface::default())),
-                shared: Arc::new(Callbacks::default()), browser: None, viewer: None,
-                status: Default::default(), geometry: Default::default(),
-                url: tabs.url().unwrap_or(url).into(),
-                error: None,
-            });
-            let old = InactivePage {
-                uploads: std::mem::replace(&mut self.uploads, next.uploads),
-                surface: std::mem::replace(&mut self.surface, next.surface),
-                shared: std::mem::replace(&mut self.shared, next.shared),
-                viewer: std::mem::replace(&mut self.viewer, next.viewer),
-                browser: std::mem::replace(&mut self.browser, next.browser),
-                status: std::mem::replace(&mut self.status, next.status),
-                geometry: std::mem::replace(&mut self.geometry, next.geometry),
-                url: std::mem::replace(&mut self.url, next.url),
-                error: std::mem::replace(&mut self.error, next.error),
-            };
+            let next = self.inactive.remove(&tabs.selected)
+                .unwrap_or_else(|| InactivePage::blank(tabs.url().unwrap_or(url)));
+            let old = self.swap_page(next);
             self.inactive.insert(self.tabs.selected.clone(), old);
-            self.editing_generation = self.shared.editing_generation.load(Ordering::Acquire);
             self.tabs = tabs.clone();
             self.set_visible(was_visible, window, cx);
             if was_visible && self.page_focus.is_focused(window) {
@@ -256,6 +257,43 @@ impl BrowserPane {
         }
         if changed { self.refresh_chrome(cx); cx.notify(); }
     }
+    fn swap_page(&mut self, next: InactivePage) -> InactivePage {
+        let page = InactivePage {
+            uploads: std::mem::replace(&mut self.uploads, next.uploads),
+            surface: std::mem::replace(&mut self.surface, next.surface),
+            shared: std::mem::replace(&mut self.shared, next.shared),
+            viewer: std::mem::replace(&mut self.viewer, next.viewer),
+            browser: std::mem::replace(&mut self.browser, next.browser),
+            status: std::mem::replace(&mut self.status, next.status),
+            geometry: std::mem::replace(&mut self.geometry, next.geometry),
+            url: std::mem::replace(&mut self.url, next.url),
+            error: std::mem::replace(&mut self.error, next.error),
+        };
+        self.editing_generation = self.shared.editing_generation.load(Ordering::Acquire);
+        page
+    }
+
+    pub(crate) fn take_local_page(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<InactivePage> {
+        if self.closed || self.options.remote || self.options.tabs.ephemeral { return None; }
+        self.revoke_agent(tab);
+        if tab != self.tabs.selected {
+            let page = self.inactive.remove(tab)?;
+            page.shared.invalidate_editing();
+            return Some(page);
+        }
+        self.invalidate_editing();
+        self.set_visible(false, window, cx);
+        self.home = None;
+        Some(self.swap_page(InactivePage::blank("about:blank")))
+    }
+
+    pub(crate) fn receive_local_page(&mut self, tab: &str, page: InactivePage) {
+        debug_assert!(!self.closed && !self.options.remote && !self.options.tabs.ephemeral);
+        debug_assert_ne!(self.tabs.selected, tab);
+        let previous = self.inactive.insert(tab.into(), page);
+        debug_assert!(previous.is_none());
+    }
+
     /// Hidden pages retain their last atlas image and process lifecycle/navigation
     /// events, but do not create browsers, accept paint copies or upload images.
     pub fn set_visible(&mut self, visible: bool, _window: &mut Window, cx: &mut Context<Self>) {
@@ -416,6 +454,13 @@ impl BrowserPane {
         }
     }
 
+    pub fn set_move_targets(&mut self, targets: Vec<(String, String)>, cx: &mut Context<Self>) {
+        if self.move_targets != targets {
+            self.move_targets = targets;
+            self.refresh_chrome(cx);
+        }
+    }
+
     fn publish_chrome(&self) {
         crate::browser_chrome::publish(&self.options.pane, serde_json::json!({
             "pane": self.options.pane, "workspace": self.options.workspace,
@@ -436,6 +481,7 @@ impl BrowserPane {
             "owner": self.browser.as_ref().map(|browser| browser.identifier().to_string()),
             "can_open_link_in_tab": self.can_open_link_in_tab,
             "can_reopen_tab": self.can_reopen_tab,
+            "move_targets": self.move_targets,
             "clipboard_available": !self.closed && !self.options.remote && self.browser.is_some() && super::clipboard_available(),
             "clipboard_pending": self.clipboard.is_some(),
             "clipboard_transport_busy": super::clipboard_busy(),

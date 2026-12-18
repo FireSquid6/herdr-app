@@ -83,6 +83,19 @@ export default class BrowserChrome extends View {
       .on_mouse_down_out(() => run("browser.context_action", { pane: s.pane, token: menu.token, action: "dismiss" }))
       .children(rows);
   }
+  moveTabMenu(s) {
+    const close = (_e, cx) => { this.moveTab = null; cx.notify(); };
+    return v_flex().id("browser-move-tab-menu").absolute().top(76).right(5).w(240).max_h(240)
+      .overflow_y_scrollbar().bg(theme().chrome).border_1().border_color(theme().border).rounded(8)
+      .on_mouse_down_out(close)
+      .child(div().px(12).py(7).text_color(theme().muted).child("Move Tab to Browser Pane"))
+      .children(s.move_targets.map(([target, label]) => div().id(target).px(12).py(7).cursor_pointer()
+        .truncate().hover(el => el.bg(theme().hover)).on_click((e, cx) => {
+          const tab = this.moveTab;
+          close(e, cx);
+          if (tab) run("browser.tab.move_to_pane", { pane: s.pane, tab, target });
+        }).child(label)));
+  }
   render() {
     const t = theme();
     const s = (props()?.pane ? browserState(props().pane) : null);
@@ -122,7 +135,6 @@ export default class BrowserChrome extends View {
               .on_mouse_up("left", (_e, cx) => cx.stop_propagation())
               .on_click((_e, cx) => { cx.stop_propagation(); if (!s.closed) run("browser.tab.close", { pane: s.pane, tab: tab.id }); })
               .child(svg("mods/pane/close.svg").size(12)))))))
-        .child(this.button("browser-tab-reopen", "clock", s.can_reopen_tab ? "Reopen Closed Tab" : "No recently closed tabs to reopen", allowed && s.can_reopen_tab, action("tab.reopen")))
         .child(this.button("browser-tab-new", "plus", "New tab", allowed, action("tab.new"))))
       .child(h_flex().id("browser-toolbar").flex_none().p(6).gap(4).items_center().bg(t.chrome)
         .child(this.button("browser-back", "chevron-left", "Back", allowed && s.can_back, action("back")))
@@ -139,6 +151,9 @@ export default class BrowserChrome extends View {
           }))
           .child(Input.new(this.input).id("browser-address").w_full().min_w(0).h(30).px(10).rounded(8)
             .border_1().border_color(this.editing ? t.accent : t.border).bg(t.input).text_color(t.foreground).text_size(13)))
+        .when(Boolean(s.move_targets?.length), el => el.child(this.button("browser-tab-move-pane", "panel-right", "Move Tab to Browser Pane", allowed,
+          (_e, cx) => { this.moveTab = s.selected_tab; cx.notify(); })))
+        .child(this.button("browser-tab-reopen", "clock", s.can_reopen_tab ? "Reopen Closed Tab" : "No recently closed tabs to reopen", allowed && s.can_reopen_tab, action("tab.reopen")))
         .child(this.button("browser-pane-menu", "layers", "Pane menu", true,
           () => run("pane.menu", { pane: s.pane })))
         .when(s.loading, el => el.child(svg("mods/workspace-chrome/spinner.svg").size(14).flex_none().text_color(t.accent).spin(900).tooltip("Loading…"))))
@@ -148,6 +163,7 @@ export default class BrowserChrome extends View {
       .when(Boolean(s.clipboard_error), el => el.child(div().id("browser-clipboard-error").px(10).py(4)
         .text_size(11).text_color(t.muted).child(`Clipboard: ${s.clipboard_error}`)))
       .child(div().flex_1().min_h(0).overflow_hidden().child(BrowserPage(s.pane)))
-      .when(Boolean(s.context), el => el.child(this.contextMenu(s)));
+      .when(Boolean(s.context), el => el.child(this.contextMenu(s)))
+      .when(Boolean(this.moveTab && s.move_targets?.length && s.tabs?.some(tab => tab.id === this.moveTab)), el => el.child(this.moveTabMenu(s)));
   }
 }

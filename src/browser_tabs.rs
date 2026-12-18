@@ -147,12 +147,15 @@ impl BrowserTabs {
         true
     }
     pub fn close(&mut self, id: &str) -> bool {
-        let Some(index) = self.items.iter().position(|t| t.id == id) else { return false };
-        self.items.remove(index);
+        self.remove(id).is_some()
+    }
+    pub fn remove(&mut self, id: &str) -> Option<BrowserTab> {
+        let index = self.items.iter().position(|t| t.id == id)?;
+        let tab = self.items.remove(index);
         if self.selected == id {
             self.selected = self.items.get(index.min(self.items.len().saturating_sub(1))).map(|t| t.id.clone()).unwrap_or_default();
         }
-        true
+        Some(tab)
     }
     pub fn url(&self) -> Option<&str> {
         self.items.iter().find(|t| t.id == self.selected).map(|t| t.url.as_str())

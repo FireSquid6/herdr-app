@@ -903,6 +903,10 @@ The main ones:
   URL as a fresh tab in the current local workspace browser pane. The workspace
   keeps up to 20 URLs until the workspace closes or the app restarts. There is
   no recovery of page state or grants, or from private or remote browser panes.
+  `browser.tab.move_to_pane {pane?, tab?, target}` (Move Tab to Browser Pane)
+  moves the selected or named local tab to a different pane in the same workspace,
+  without reloading. It focuses the destination, closes an empty source pane, and
+  revokes the moved tab's automation grants. Private and remote panes are excluded.
   The global `browser_chrome` mod owns the horizontal title/favicon/loading/close/+
   strip; drag between tabs to reorder. Tabs shrink to a minimum then scroll.
   `browserState(pane)` / `BrowserPage(pane)` describe/render the selected tab;

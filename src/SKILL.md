@@ -122,6 +122,10 @@ Browser panes have independent browser tabs (not Herdr workspace tabs).
 `browser.tab.reopen {pane?}` opens the latest closed URL as a fresh tab in the
 local workspace browser. The app keeps up to 20 HTTP(S) URLs per workspace in
 memory only; private and remote panes do not participate.
+`browser.tab.move_to_pane {pane?, tab?, target}` moves the selected or named tab
+between local workspace-profile panes. It focuses the destination, removes an
+empty source pane, revokes the moved tab's grants, and returns its destination
+`pane` and `tab` IDs (the tab ID can change to avoid a collision).
 The `browser` section of `keys.json` binds Ctrl+T/W, Ctrl+Tab/Shift+Tab, and
 Ctrl+L to new/close, next/previous and focus address in the page or address
 field. Explicit global and layout bindings override these; unchanged shipped
