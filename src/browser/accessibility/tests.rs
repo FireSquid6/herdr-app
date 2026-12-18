@@ -2,7 +2,8 @@ use super::*;
 
 fn browser_tree() -> Value {
     json!({"nodes":[
-        {"nodeId":"1","frameId":"frame","role":{"value":"RootWebArea"},"childIds":["2","4","5","9","12"],"name":{"value":"AX fixture"}},
+        {"nodeId":"1","frameId":"frame","role":{"value":"RootWebArea"},"childIds":["2","4","5","9","12"],"name":{"value":"AX fixture"},
+         "properties":[{"name":"focused","value":{"value":true}}]},
         {"nodeId":"2","ignored":true,"childIds":["3"]},
         {"nodeId":"3","role":{"value":"heading"},"childIds":["1","15"],"name":{"value":"Form controls"},
          "properties":[{"name":"level","value":{"value":2}}]},
@@ -25,6 +26,10 @@ fn projects_hierarchy_names_values_focus_and_state() {
     let root = &tree.roots[0];
     assert_eq!(root.node.role(), Role::RootWebArea);
     assert_eq!(root.node.label(), Some("AX fixture"));
+    assert!(
+        !root.focused,
+        "prefer the focused control over its document"
+    );
     let [heading, checkbox, input, disabled] = root.children.as_slice() else {
         panic!("expected four reachable main-document nodes");
     };

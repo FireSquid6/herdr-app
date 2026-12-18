@@ -254,13 +254,6 @@ impl Parser<'_> {
             .and_then(|id| i32::try_from(id).ok())
             .filter(|id| *id > 0);
         let node = semantic_node(raw, role_name, backend);
-        let focused = !self.found_focus
-            && raw["properties"].as_array().is_some_and(|props| {
-                props
-                    .iter()
-                    .any(|prop| prop["name"] == "focused" && prop["value"]["value"] == true)
-            });
-        self.found_focus |= focused;
         if let Some(backend) = backend {
             let actions: Vec<_> = [Action::Focus, Action::Click]
                 .into_iter()
@@ -274,12 +267,20 @@ impl Parser<'_> {
             id,
             node,
             backend,
-            focused,
+            focused: false,
             children: Vec::new(),
         };
         for child in children {
             self.append(child, depth + 1, &mut entry.children);
         }
+        // Chromium can mark both the document and its focused control.
+        entry.focused = !self.found_focus
+            && raw["properties"].as_array().is_some_and(|props| {
+                props
+                    .iter()
+                    .any(|prop| prop["name"] == "focused" && prop["value"]["value"] == true)
+            });
+        self.found_focus |= entry.focused;
         siblings.push(entry);
     }
 }
