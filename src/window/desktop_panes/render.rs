@@ -521,6 +521,11 @@ impl AppWindow {
             .flex_col()
             .text_color(c("foreground"))
             .child(toolbar)
+            .when(slot.attached && slot.can_take(), |el| {
+                el.child(div().px_2().text_xs().child(
+                    "Pause independent ADM automation before taking control. Other ADM clients can still send input when nothing is held.",
+                ))
+            })
             .child(div().px_2().text_xs().child(status.to_owned()))
             .children(confirmation)
             .children(approval)
