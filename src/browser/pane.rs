@@ -2,6 +2,7 @@ mod agents;
 mod devtools;
 mod files;
 mod home;
+mod input;
 mod remote;
 use super::{bridge::Callbacks, surface::Geometry};
 use cef::{ImplBrowser, ImplBrowserHost, ImplFrame};
@@ -96,6 +97,8 @@ pub struct BrowserPane {
     tabs: crate::browser_tabs::BrowserTabs,
     inactive: std::collections::HashMap<String, InactivePage>,
     options: BrowserOptions,
+    pointer: input::Pointer,
+    preedit: Option<(usize, std::ops::Range<usize>)>,
     surface: Rc<RefCell<Surface>>,
     shared: Arc<Callbacks>,
     browser: Option<cef::Browser>,
@@ -150,6 +153,21 @@ impl BrowserPane {
             }
         })
         .detach();
+        if !options.remote {
+            cx.observe_window_activation(window, |this, window, _| {
+                if !window.is_window_active() {
+                    this.invalidate_editing();
+                    if let Some(host) = this.host() { host.set_focus(0); }
+                } else if this.visible && this.page_focus.is_focused(window) {
+                    this.shared.editing_active.store(true, Ordering::Release);
+                    if let Some(host) = this.host() { host.set_focus(1); }
+                }
+            }).detach();
+            cx.observe_window_bounds(window, |this, _, _| {
+                this.cancel_ime();
+                this.cancel_pointer();
+            }).detach();
+        }
         tracing::info!(workspace = %options.workspace, pane = %options.pane, remote = options.remote, "native browser pane constructed");
         options.tabs.ensure(&options.url);
         let url = crate::settings::browser_target(options.tabs.url().unwrap_or(&options.url));
@@ -185,6 +203,8 @@ impl BrowserPane {
             inactive: Default::default(),
             shared: Self::page_callbacks(&options, false),
             options,
+            pointer: Default::default(),
+            preedit: None,
             surface: Rc::new(RefCell::new(Surface::default())),
             browser: None,
             viewer: None,
@@ -308,10 +328,6 @@ impl BrowserPane {
             self.inactive.insert(self.tabs.selected.clone(), old);
             self.tabs = tabs.clone();
             self.set_visible(was_visible, window, cx);
-            if was_visible && self.page_focus.is_focused(window) {
-                self.shared.editing_active.store(true, Ordering::Release);
-                if let Some(host) = self.host() { host.set_focus(1); }
-            }
             crate::mods::deliver_command_to(self.chrome_copy, "navigated");
         }
         let removed: Vec<_> = self.inactive.keys().filter(|id| !tabs.items.iter().any(|t| &t.id == *id)).cloned().collect();
@@ -382,6 +398,7 @@ impl BrowserPane {
             return;
         }
         tracing::info!(pane = %self.options.pane, tab = %self.tabs.selected, visible, "native browser pane visibility changed");
+        if !visible { self.invalidate_editing(); }
         self.visible = visible;
         self.shared.hidden.store(!visible, Ordering::Release);
         if let Some(host) = self.host() {
@@ -389,6 +406,10 @@ impl BrowserPane {
             if visible {
                 host.was_resized();
                 host.invalidate(cef::PaintElementType::VIEW);
+                if window.is_window_active() && self.page_focus.is_focused(window) {
+                    self.shared.editing_active.store(true, Ordering::Release);
+                    host.set_focus(1);
+                }
             } else {
                 host.set_focus(0);
             }
@@ -396,7 +417,6 @@ impl BrowserPane {
         if !visible {
             self.shared.abandon_file_prompt();
             self.close_devtools(window, cx);
-            self.invalidate_editing();
             self.shared.mailbox.take();
         }
         self.publish_chrome();
@@ -417,13 +437,13 @@ impl BrowserPane {
         if self.closed {
             return;
         }
+        self.invalidate_editing();
         self.closed = true;
         self.devtools = None;
         self.agents.clear();
         if self.options.tabs.ephemeral && !self.options.remote { super::release_memory_context(&self.options.pane); }
         self.viewer = None;
         self.home = None;
-        self.invalidate_editing();
         for (_, page) in self.inactive.drain() {
             Self::close_inactive(page);
         }
@@ -676,6 +696,8 @@ impl BrowserPane {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if self.visible && geometry != self.geometry {
+            self.cancel_ime();
+            self.cancel_pointer();
             if let Some(host) = self.host() {
                 if geometry.scale != self.geometry.scale {
                     host.notify_screen_info_changed();
@@ -685,6 +707,7 @@ impl BrowserPane {
             self.geometry = geometry;
         }
         self.drain_editing(window, cx);
+        self.pump_drag();
         self.drain_clipboard(window, cx);
         let navigated = self.shared.navigated.lock().ok().and_then(|mut n| n.take());
         if let Some(url) = navigated {
@@ -762,93 +785,46 @@ impl BrowserPane {
         let pre = self.surface.clone();
         let paint = self.surface.clone();
         let shared = self.shared.clone();
+        let local = !self.options.remote;
+        let owner = cx.weak_entity();
         let content = div()
             .id("browser")
             .size_full()
             .min_h_0()
             .overflow_hidden()
             .track_focus(&self.page_focus)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+            .when(local, |el| el
+                .on_any_mouse_down(cx.listener(Self::pointer_down))
+                .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, _| {
+                    this.pointer_modifiers_changed(event.modifiers);
+                })))
+            .when(!local, |mut el| {
+                el.interactivity().on_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, _| {
+                    if matches!(event.button, MouseButton::Left | MouseButton::Middle | MouseButton::Right) {
+                        this.remote_pointer("up", event.position, pointer_modifiers(&event.modifiers, None), Some(event.button), None);
+                    }
+                }));
+                el.on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    if !matches!(event.button, MouseButton::Left | MouseButton::Middle | MouseButton::Right) { return; }
                     this.user_takeover(cx);
-                    this.remote_pointer("down", event.position, pointer_modifiers(&event.modifiers, Some(event.button)), Some(event.button), None);
-                    if this.abandon_clipboard() { this.refresh_chrome(cx); }
-                    this.dismiss_context(cx);
+                    if event.button != MouseButton::Middle {
+                        if this.abandon_clipboard() { this.refresh_chrome(cx); }
+                        this.dismiss_context(cx);
+                    }
                     this.page_focus.focus(window, cx);
-                    this.arm_files(window);
-                    if let Some(host) = this.host() {
-                        host.set_focus(1);
-                        host.send_mouse_click_event(
-                            Some(&this.mouse(event.position, pointer_modifiers(&event.modifiers, Some(event.button)))),
-                            cef::MouseButtonType::LEFT,
-                            0,
-                            event.click_count as i32,
-                        );
-                    }
-                }),
-            )
-            .on_mouse_down(MouseButton::Middle, cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                this.user_takeover(cx);
-                this.page_focus.focus(window, cx);
-                let modifiers = pointer_modifiers(&event.modifiers, Some(event.button));
-                this.remote_pointer("down", event.position, modifiers, Some(event.button), None);
-                if let Some(host) = this.host() {
-                    host.send_mouse_click_event(Some(&this.mouse(event.position, modifiers)), cef::MouseButtonType::MIDDLE, 0, event.click_count as i32);
-                }
-            }))
-            .on_mouse_up(MouseButton::Middle, cx.listener(|this, event: &MouseUpEvent, _, _| {
-                let modifiers = pointer_modifiers(&event.modifiers, None);
-                this.remote_pointer("up", event.position, modifiers, Some(event.button), None);
-                if let Some(host) = this.host() {
-                    host.send_mouse_click_event(Some(&this.mouse(event.position, modifiers)), cef::MouseButtonType::MIDDLE, 1, event.click_count as i32);
-                }
-            }))
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                this.user_takeover(cx);
-                this.remote_pointer("down", event.position, pointer_modifiers(&event.modifiers, Some(event.button)), Some(event.button), None);
-                if this.abandon_clipboard() { this.refresh_chrome(cx); }
-                this.dismiss_context(cx);
-                this.page_focus.focus(window, cx);
-                this.shared.editing_active.store(true, Ordering::Release);
-                if let Some(host) = this.host() {
-                    host.set_focus(1);
-                    host.send_mouse_click_event(Some(&this.mouse(event.position, pointer_modifiers(&event.modifiers, Some(event.button)))), cef::MouseButtonType::RIGHT, 0, 1);
-                }
-            }))
-            .on_mouse_up(MouseButton::Right, cx.listener(|this, event: &MouseUpEvent, _, _| {
-                this.remote_pointer("up", event.position, pointer_modifiers(&event.modifiers, None), Some(event.button), None);
-                if let Some(host) = this.host() {
-                    host.send_mouse_click_event(Some(&this.mouse(event.position, pointer_modifiers(&event.modifiers, None))), cef::MouseButtonType::RIGHT, 1, 1);
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, _, _| {
-                    this.remote_pointer("up", event.position, pointer_modifiers(&event.modifiers, None), Some(event.button), None);
-                    if let Some(host) = this.host() {
-                        host.send_mouse_click_event(
-                            Some(&this.mouse(event.position, pointer_modifiers(&event.modifiers, None))),
-                            cef::MouseButtonType::LEFT,
-                            1,
-                            event.click_count as i32,
-                        );
-                    }
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
-                this.remote_pointer("move", event.position, pointer_modifiers(&event.modifiers, event.pressed_button), None, None);
-                if let Some(host) = this.host() {
-                    host.send_mouse_move_event(Some(&this.mouse(event.position, pointer_modifiers(&event.modifiers, event.pressed_button))), 0);
-                }
-            }))
+                    this.remote_pointer("down", event.position, pointer_modifiers(&event.modifiers, Some(event.button)), Some(event.button), None);
+                }))
+                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
+                    this.remote_pointer("move", event.position, pointer_modifiers(&event.modifiers, event.pressed_button), None, None);
+                }))
+            })
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 this.user_takeover(cx);
                 this.remote_pointer("wheel", event.position, pointer_modifiers(&event.modifiers, None), None, Some(event.delta.pixel_delta(px(20.))));
                 if let Some(host) = this.host() {
                     let delta = event.delta.pixel_delta(px(20.));
                     host.send_mouse_wheel_event(
-                        Some(&this.mouse(event.position, pointer_modifiers(&event.modifiers, None))),
+                        Some(&this.mouse(event.position, this.pointer.flags(&event.modifiers))),
                         f32::from(delta.x) as i32,
                         f32::from(delta.y) as i32,
                     );
@@ -857,7 +833,10 @@ impl BrowserPane {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let taking_over = this.agent_active();
                 this.user_takeover(cx);
-                if event.keystroke.key == "escape" && taking_over { cx.stop_propagation(); return; }
+                if event.keystroke.key == "escape" && (this.cancel_local_gesture() || taking_over) {
+                    cx.stop_propagation();
+                    return;
+                }
                 this.dismiss_context(cx);
                 if this.options.remote {
                     this.remote_key(&event.keystroke, true);
@@ -895,6 +874,8 @@ impl BrowserPane {
                     {
                         if let Some(text) = &event.keystroke.key_char {
                             super::bridge::text(&host, text);
+                            // Prevent GPUI's fallback text insertion from also committing it.
+                            cx.stop_propagation();
                         }
                     }
                 }
@@ -930,8 +911,12 @@ impl BrowserPane {
                                 scale: window.scale_factor(),
                             };
                         }
+                        local.then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal))
                     },
-                    move |bounds, _, window, _| {
+                    move |bounds, hitbox, window, cx| {
+                        if let Some(hitbox) = hitbox {
+                            let _ = owner.update(cx, |this, cx| this.paint_local_input(hitbox, window, cx));
+                        }
                         if let Some(image) = &paint.borrow().image {
                             let started = super::perf::start();
                             let result = window.paint_image(
@@ -1048,6 +1033,7 @@ impl BrowserPane {
         } else { false }
     }
     fn invalidate_editing(&mut self) {
+        self.cancel_local_gesture();
         self.abandon_clipboard();
         self.clipboard_error = None;
         self.page_context = None;

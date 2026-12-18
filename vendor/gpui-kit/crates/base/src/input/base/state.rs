@@ -4306,6 +4306,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         if M::is_context_menu_open(self, cx) {
             return;
         }
+        if cfg!(target_os = "linux") && self.is_single_line() && self.ime_marked_range.is_some() {
+            self.replace_and_mark_text_in_range(None, "", None, window, cx);
+        }
 
         M::hide_context_menu(self, cx);
         self.undo_manager.break_transaction_coalescing();
@@ -5277,6 +5280,18 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if range_utf16.is_none() && new_text.is_empty() && self.is_single_line()
+            && self.mask_pattern.is_none()
+            && let (Some(marked), Some(original)) = (self.ime_marked_range, &self.ime_original_text)
+            && let Some(end) = original.len().checked_sub(self.text.len().saturating_sub(marked.end))
+            && marked.start <= end
+        {
+            // Canceling the preedit restores the text it temporarily replaced.
+            let restored = original.slice(marked.start..end).to_string();
+            self.replace_text_in_range(None, &restored, window, cx);
+            self.set_selection(marked.start, end);
+            return;
+        }
         let requested_intent = self.undo_manager.take_pending_intent();
         if !self.is_editable() {
             return;
@@ -10313,6 +10328,23 @@ mod tests {
                 // A later edit is recorded independently.
                 s.replace_text_in_range(None, "x", window, cx);
                 assert_eq!(s.undo_manager.undo_count(), after_cancel + 1);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn local_input_cancel_restores_the_replaced_selection(cx: &mut TestAppContext) {
+        let view = InputView::build(cx, |state| state.default_value("éx"));
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_selected_range(0.."é".len(), cx);
+                state.replace_and_mark_text_in_range(None, "あ😀", Some(1..3), window, cx);
+                assert_eq!(state.value(), "あ😀x");
+                state.replace_and_mark_text_in_range(None, "", None, window, cx);
+                assert_eq!(state.value(), "éx");
+                assert_eq!(state.selected_range(), 0.."é".len());
+                assert!(state.marked_text_range(window, cx).is_none());
             });
         });
     }

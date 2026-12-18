@@ -397,6 +397,12 @@ starts on that machine. Without browser support, choosing Browser reports
 `Browser unavailable` through the normal command error notification; Terminal
 remains usable. A remote browser never falls back to local networking.
 
+Local browser pages support native Wayland composition, text selection and
+same-page content drag/drop. Dragging over a neighboring pane does not send
+that pane a release; leaving or canceling a page drag never uploads files.
+The address field stays a separate GPUI editor. These gestures do not add a
+remote IME or a remote pointer-capture protocol.
+
 All four actions can be bound separately without editing the menu. Merge only
 wanted bindings into your own `keys.json`; no default shortcuts are changed:
 

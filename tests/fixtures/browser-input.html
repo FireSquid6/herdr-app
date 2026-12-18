@@ -1,0 +1,51 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Local browser input fixture</title>
+<style>
+  body { font: 20px sans-serif; margin: 16px; }
+  textarea { display: block; width: min(90%, 29rem); height: 3rem; font: inherit; }
+  #source, #target { display: inline-flex; width: 7rem; height: 4rem; align-items: center;
+                     justify-content: center; border: 2px solid; margin: 0 12px 12px 0; }
+  #selection { font: 20px monospace; max-width: 70ch; }
+  pre { font: 13px monospace; white-space: pre-wrap; }
+</style>
+<label>IME field<textarea id="editor">replace me</textarea></label>
+<p id="selection">Select this text by dragging from here toward the neighboring pane.</p>
+<div id="source" draggable="true">Drag me</div><div id="target">Drop here</div>
+<input type="file" id="file">
+<pre id="events"></pre>
+<script>
+  const editor = document.querySelector('#editor');
+  const events = document.querySelector('#events');
+  const target = document.querySelector('#target');
+  let sequence = 0;
+  function report(event, details = {}) {
+    const record = { sequence: ++sequence, event, ...details };
+    events.textContent = JSON.stringify(record) + '\n' + events.textContent.slice(0, 2400);
+    fetch('/report', {method: 'POST', body: JSON.stringify(record)}).catch(() => {});
+  }
+  for (const event of ['compositionstart', 'compositionupdate', 'compositionend', 'input']) {
+    editor.addEventListener(event, e => report(event, {data: e.data, value: editor.value}));
+  }
+  document.addEventListener('mouseup', e => report('mouseup', {button: e.button,
+    buttons: e.buttons, selection: String(getSelection())}));
+  document.querySelector('#source').addEventListener('dragstart', e => {
+    e.dataTransfer.setData('text/plain', 'owned internal drag');
+    e.dataTransfer.effectAllowed = 'copy';
+    report('dragstart');
+  });
+  document.querySelector('#source').addEventListener('dragend', e => report('dragend', {effect: e.dataTransfer.dropEffect}));
+  let reportedOver = false;
+  target.addEventListener('dragenter', () => { reportedOver = false; });
+  target.addEventListener('dragover', e => {
+    e.preventDefault();
+    if (!reportedOver) report('dragover');
+    reportedOver = true;
+  });
+  target.addEventListener('drop', e => {
+    e.preventDefault();
+    report('drop', {text: e.dataTransfer.getData('text/plain'), files: e.dataTransfer.files.length});
+  });
+  document.querySelector('#file').addEventListener('change', e => report('files', {count: e.target.files.length}));
+  report('ready');
+</script>

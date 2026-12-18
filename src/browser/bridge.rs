@@ -3,7 +3,7 @@ use cef::{rc::Rc as _, *};
 
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -18,6 +18,11 @@ pub struct LoadStatus {
     pub can_forward: bool,
     pub error: Option<String>,
     pub failed: bool,
+}
+
+pub struct ContentDrag {
+    pub data: DragData,
+    pub allowed: DragOperationsMask,
 }
 
 #[derive(Default)]
@@ -39,6 +44,11 @@ pub struct Callbacks {
     pub page_context: Mutex<Option<super::context_menu::PageContext>>,
     pub editing_generation: AtomicU64,
     pub(super) files: Option<Mutex<super::files::Files>>,
+    pub drag_armed: AtomicBool,
+    pub drag_request: Mutex<Option<ContentDrag>>,
+    pub drag_effect: AtomicU32,
+    pub ime_selection: Mutex<Option<std::ops::Range<usize>>>,
+    pub ime_bounds: Mutex<Vec<Rect>>,
 }
 
 impl Callbacks {
@@ -56,6 +66,9 @@ impl Callbacks {
         self.editing_active.store(false, Ordering::Release);
         self.editing_generation.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut menu) = self.page_context.lock() { menu.take(); }
+        self.drag_armed.store(false, Ordering::Release);
+        if let Ok(mut selection) = self.ime_selection.lock() { selection.take(); }
+        if let Ok(mut bounds) = self.ime_bounds.lock() { bounds.clear(); }
     }
 }
 
@@ -75,6 +88,36 @@ wrap_render_handler! {
                 return 1;
             }
             0
+        }
+        fn start_dragging(&self, _browser: Option<&mut Browser>, data: Option<&mut DragData>, allowed: DragOperationsMask, _x: i32, _y: i32) -> i32 {
+            let Ok(mut request) = self.shared.drag_request.lock() else { return 0 };
+            if request.is_some() || !self.shared.drag_armed.swap(false, Ordering::AcqRel) { return 0; }
+            let Some(data) = data.filter(|data| data.is_file() == 0) else { return 0 };
+            let mut paths = CefStringList::new();
+            if data.file_paths(Some(&mut paths)) != 0 { return 0; }
+            let Some(data) = ImplDragData::clone(data) else { return 0 };
+            data.reset_file_contents();
+            data.clear_filenames();
+            *request = Some(ContentDrag { data, allowed });
+            1
+        }
+        fn update_drag_cursor(&self, _browser: Option<&mut Browser>, operation: DragOperationsMask) {
+            self.shared.drag_effect.store(operation.as_ref().0, Ordering::Release);
+        }
+        fn on_ime_composition_range_changed(&self, _browser: Option<&mut Browser>, _range: Option<&Range>, bounds: Option<&[Rect]>) {
+            if self.shared.hidden.load(Ordering::Acquire) || self.shared.closing.load(Ordering::Acquire) { return; }
+            if let Ok(mut latest) = self.shared.ime_bounds.lock() {
+                latest.clear();
+                let rects = bounds.unwrap_or_default();
+                latest.extend_from_slice(&rects[..rects.len().min(4096)]);
+            }
+        }
+        fn on_text_selection_changed(&self, _browser: Option<&mut Browser>, _text: Option<&CefString>, range: Option<&Range>) {
+            if self.shared.hidden.load(Ordering::Acquire) || self.shared.closing.load(Ordering::Acquire) { return; }
+            if let Ok(mut selection) = self.shared.ime_selection.lock() {
+                *selection = range.filter(|range| range.from <= range.to && range.to != u32::MAX)
+                    .map(|range| range.from as usize..range.to as usize);
+            }
         }
         fn on_paint(&self, _browser: Option<&mut Browser>, kind: PaintElementType,
             _dirty: Option<&[Rect]>, buffer: *const u8, width: i32, height: i32) {
@@ -508,6 +551,27 @@ pub fn text(host: &BrowserHost, text: &str) {
 #[cfg(test)]
 mod tab_visibility_tests {
     use super::*;
+    #[test]
+    fn local_input_only_arms_drag_for_human_capture_and_rejects_file_data() {
+        let shared = Arc::new(Callbacks::default());
+        let handler = Pixels::new(shared.clone());
+        let mut text = drag_data_create().unwrap();
+        text.set_fragment_text(Some(&"owned test text".into()));
+        let copy = DragOperationsMask::from(cef::sys::cef_drag_operations_mask_t::DRAG_OPERATION_COPY);
+        assert_eq!(handler.start_dragging(None, Some(&mut text), copy, 0, 0), 0);
+
+        let mut file = drag_data_create().unwrap();
+        file.add_file(Some(&"/not-read-by-this-test".into()), Some(&"fixture".into()));
+        shared.drag_armed.store(true, Ordering::Release);
+        assert_eq!(handler.start_dragging(None, Some(&mut file), copy, 0, 0), 0);
+        assert!(shared.drag_request.lock().unwrap().is_none());
+
+        shared.drag_armed.store(true, Ordering::Release);
+        assert_eq!(handler.start_dragging(None, Some(&mut text), copy, 0, 0), 1);
+        let drag = shared.drag_request.lock().unwrap().take().unwrap();
+        assert_eq!(CefString::from(&drag.data.fragment_text()).to_string(), "owned test text");
+        assert!(!shared.drag_armed.load(Ordering::Acquire));
+    }
     #[test]
     fn favicon_callback_reads_the_original_cef_list_not_a_readonly_clone() {
         let shared = Arc::new(Callbacks::default());

@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, Ref, RefCell, RefMut},
     ffi::c_void,
+    ops::Range,
     ptr::NonNull,
     rc::Rc,
     sync::Arc,
@@ -121,6 +122,7 @@ pub struct WaylandWindowState {
     bounds: Bounds<Pixels>,
     scale: f32,
     input_handler: Option<PlatformInputHandler>,
+    ime_focus: Option<gpui::FocusId>,
     decorations: WindowDecorations,
     background_appearance: WindowBackgroundAppearance,
     fullscreen: bool,
@@ -623,6 +625,7 @@ impl WaylandWindowState {
             bounds: options.bounds,
             scale: 1.0,
             input_handler: None,
+            ime_focus: None,
             decorations: WindowDecorations::Client,
             background_appearance: WindowBackgroundAppearance::Opaque,
             fullscreen: false,
@@ -767,7 +770,7 @@ enum FrameLoop {
 pub(crate) struct WaylandWindow(pub WaylandWindowStatePtr);
 pub enum ImeInput {
     InsertText(String),
-    SetMarkedText(String),
+    SetMarkedText(String, Option<Range<usize>>),
     UnmarkText,
     DeleteText,
 }
@@ -1075,23 +1078,25 @@ impl WaylandWindowStatePtr {
             return;
         }
         let client = state.client.clone();
-        let ime_enabled = if let Some(mut input_handler) = state.input_handler.take() {
-            drop(state);
-            let accepts_text_input = input_handler.query_accepts_text_input();
-            self.state.borrow_mut().input_handler = Some(input_handler);
-            accepts_text_input
-        } else {
-            drop(state);
-            false
-        };
-        if Some(ime_enabled) == client.ime_enabled() {
-            return;
-        }
+        let previous_focus = state.ime_focus;
+        let mut handler = state.input_handler.take();
+        drop(state);
+        let focus = handler.as_mut().and_then(|handler| {
+            if handler.query_accepts_focused_text_input() { handler.focus_id() } else { None }
+        });
+        let mut state = self.state.borrow_mut();
+        state.input_handler = handler;
+        state.ime_focus = focus;
+        drop(state);
 
-        if ime_enabled {
-            client.enable_ime();
-        } else {
-            client.disable_ime();
+        let enabled = client.ime_enabled() == Some(true);
+        if enabled && (focus.is_none() || previous_focus != focus) { client.disable_ime(); }
+        if focus.is_some() {
+            if !enabled || previous_focus != focus {
+                client.enable_ime();
+            } else if let Some(area) = self.get_ime_area() {
+                client.update_ime_position(area);
+            }
         }
     }
 
@@ -1499,24 +1504,29 @@ impl WaylandWindowStatePtr {
         let mut state = self.state.borrow_mut();
         if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
-            match ime {
-                ImeInput::InsertText(text) => {
-                    input_handler.replace_text_in_range(None, &text);
-                }
-                ImeInput::SetMarkedText(text) => {
-                    input_handler.replace_and_mark_text_in_range(None, &text, None);
-                }
-                ImeInput::UnmarkText => {
-                    input_handler.unmark_text();
-                }
-                ImeInput::DeleteText => {
-                    if let Some(marked) = input_handler.marked_text_range() {
-                        input_handler.replace_text_in_range(Some(marked), "");
+            if input_handler.query_accepts_focused_text_input() {
+                match ime {
+                    ImeInput::InsertText(text) => input_handler.replace_text_in_range(None, &text),
+                    ImeInput::SetMarkedText(text, selection) => {
+                        input_handler.replace_and_mark_text_in_range(None, &text, selection);
                     }
+                    ImeInput::UnmarkText => input_handler.unmark_text(),
+                    ImeInput::DeleteText if input_handler.marked_text_range().is_some() => {
+                        input_handler.replace_and_mark_text_in_range(None, "", None);
+                    }
+                    ImeInput::DeleteText => {}
                 }
             }
             self.state.borrow_mut().input_handler = Some(input_handler);
         }
+    }
+
+    pub fn has_current_preedit(&self) -> bool {
+        let handler = self.state.borrow_mut().input_handler.take();
+        let Some(mut handler) = handler else { return false };
+        let marked = handler.query_accepts_focused_text_input() && handler.marked_text_range().is_some();
+        self.state.borrow_mut().input_handler = Some(handler);
+        marked
     }
 
     pub fn get_ime_area(&self) -> Option<Bounds<Pixels>> {
@@ -1524,7 +1534,9 @@ impl WaylandWindowStatePtr {
         let mut bounds: Option<Bounds<Pixels>> = None;
         if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
-            bounds = input_handler.ime_candidate_bounds();
+            if input_handler.query_accepts_focused_text_input() {
+                bounds = input_handler.ime_candidate_bounds();
+            }
             self.state.borrow_mut().input_handler = Some(input_handler);
         }
         bounds
