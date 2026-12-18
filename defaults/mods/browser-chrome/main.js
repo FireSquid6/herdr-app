@@ -38,10 +38,11 @@ export default class BrowserChrome extends View {
   }
   button(id, icon, title, enabled, action) {
     const t = theme();
-    return Button.new(id).size(28).flex_none().rounded(6).text_color(t.muted)
+    const button = Button.new(id).size(28).flex_none().rounded(6).text_color(t.muted)
       .accessibility_label(title).tooltip(title).disabled(!enabled).opacity(enabled ? 1 : 0.35)
-      .focus(s => s.bg(t.selected)).hover(s => s.bg(t.hover).text_color(t.foreground)).on_click(action)
+      .focus(s => s.bg(t.selected)).hover(s => s.bg(t.hover).text_color(t.foreground))
       .child(icon === "plus" ? "+" : icon === "devtools" ? "‹/›" : svg(icon === "refresh" ? "frame/settings/refresh.svg" : `mods/workspace-chrome/${icon}.svg`).size(15));
+    return enabled ? button.on_click(action) : button;
   }
   contextMenu(s) {
     const menu = s.context;

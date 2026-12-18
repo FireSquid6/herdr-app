@@ -2120,7 +2120,8 @@ fn browser_tab_strip_shrinks_to_minimum_before_native_scroll_overflow(cx: &mut T
         .replace("browserState, props", "measure, browserState, props")
         .replace(".id(`browser-tab-${tab.id}`)", ".id(`browser-tab-${tab.id}`).on_size_change(size => measure(tab.id, size.width))")
         .replace(".id(\"browser-tab-scroll\")", ".id(\"browser-tab-scroll\").on_size_change(size => measure('scroll', size.width))")
-        .replace("action(\"tab.new\")))", "action(\"tab.new\")).on_size_change(size => measure('new', size.width)))")
+        .replace(".child(this.button(\"browser-tab-new\"", ".child(div().flex_none().on_size_change(size => measure('new', size.width)).child(this.button(\"browser-tab-new\"")
+        .replace("action(\"tab.new\")))", "action(\"tab.new\"))))")
         .replace(".id(\"browser-move-tab-menu\")", ".id(\"browser-move-tab-menu\").on_size_change(size => measure('menu', size.width))");
     std::fs::write(path, source).unwrap();
     let mut values = fixture(false, json!({"pane":"fixture"}), updates("current", "current"));
