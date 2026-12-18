@@ -7,6 +7,7 @@ pub struct Frame {
     pub height: u32,
     pub bgra: Vec<u8>,
     pub serial: u64,
+    pub copied_from: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -48,6 +49,7 @@ impl Mailbox {
         if bytes.len() != len {
             return false;
         }
+        let copied_from = super::perf::start();
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
@@ -60,11 +62,16 @@ impl Mailbox {
             height: height as u32,
             bgra: bytes.to_vec(),
             serial: state.serial,
+            copied_from,
         };
-        if state.latest.replace(frame).is_some() {
+        let replaced = state.latest.replace(frame).is_some();
+        if replaced {
             state.replaced += 1;
         }
         drop(state);
+        if let Some(started) = copied_from {
+            super::perf::record(started, "copy", format_args!("bytes={len} replaced={}", u8::from(replaced)));
+        }
         let _ = self.sender.try_send(());
         true
     }
@@ -157,6 +164,7 @@ mod tests {
         assert!(!mailbox.publish(1, 1, &[0; 3]));
         assert!(mailbox.publish(1, 1, &[1; 4]));
         assert!(mailbox.publish(1, 1, &[2; 4]));
+        assert_eq!(mailbox.counts(), (2, 1));
         assert_eq!(mailbox.take().unwrap().bgra, vec![2; 4]);
         assert!(mailbox.take().is_none());
         assert_eq!(mailbox.wake.len(), 1);

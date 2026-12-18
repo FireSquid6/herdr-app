@@ -688,19 +688,27 @@ impl BrowserPane {
         while self.shared.mailbox.wake.try_recv().is_ok() {}
         if let Some(frame) = self.shared.mailbox.take() {
             if self.visible && geometry.accepts(frame.width, frame.height) {
+                if let Some(started) = frame.copied_from {
+                    super::perf::record(started, "local_ready", format_args!("serial={}", frame.serial));
+                }
                 self.upload(frame.width, frame.height, frame.bgra, window, cx);
             }
         }
         self.publish_chrome();
     }
     fn upload(&mut self, width: u32, height: u32, bgra: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
+        let started = super::perf::start();
         if let Some(buffer) = image::RgbaImage::from_raw(width, height, bgra) {
             let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)]));
+            let id = image.id;
             if let Some(old) = self.surface.borrow_mut().image.replace(image) {
                 let _ = window.drop_image(old);
             }
             self.uploads += 1;
             self.page_view.update(cx, |_, cx| cx.notify());
+            if let Some(started) = started {
+                super::perf::record(started, "install", format_args!("image={id:?} width={width} height={height}"));
+            }
         }
     }
     fn mouse(&self, point: Point<Pixels>, modifiers: u32) -> cef::MouseEvent {
@@ -903,7 +911,8 @@ impl BrowserPane {
                     },
                     move |bounds, _, window, _| {
                         if let Some(image) = &paint.borrow().image {
-                            let _ = window.paint_image(
+                            let started = super::perf::start();
+                            let result = window.paint_image(
                                 bounds,
                                 bounds,
                                 Corners::default(),
@@ -911,6 +920,11 @@ impl BrowserPane {
                                 0,
                                 false,
                             );
+                            if let Some(started) = started {
+                                super::perf::record(started, "gpui_paint", format_args!(
+                                    "image={:?} ok={}", image.id, u8::from(result.is_ok()),
+                                ));
+                            }
                         }
                     },
                 )

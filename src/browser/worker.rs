@@ -360,8 +360,12 @@ impl Page {
             && (frame.width, frame.height) == size
             && frame.bgra != self.previous
         {
+            let started = super::perf::start();
             let h264 = self.encoder.encode(&frame.bgra)?;
             ensure!(h264.len() <= MAX_H264, "video packet too large");
+            if let Some(started) = started {
+                super::perf::record(started, "encode", format_args!("base64_bytes={}", h264.len()));
+            }
             response["h264"] = Value::String(h264);
             self.previous = frame.bgra;
         }

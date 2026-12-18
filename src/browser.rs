@@ -10,6 +10,7 @@ mod favicon;
 mod files;
 mod pane;
 mod policy;
+mod perf;
 mod popup;
 mod surface;
 pub(crate) mod worker;

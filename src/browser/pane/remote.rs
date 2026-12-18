@@ -42,11 +42,20 @@ impl Route {
         if self.machine.ssh {
             params["transport"] = "ssh".into();
         }
+        let started = crate::browser::perf::start();
         let response = self.core.call_timeout(
             "browser.exchange",
             params,
             std::time::Duration::from_secs(20),
-        )?;
+        );
+        if let Some(started) = started {
+            let bytes = response.as_ref().ok().and_then(|reply| reply["h264"].as_str());
+            crate::browser::perf::record(started, "exchange", format_args!(
+                "ssh={} base64_bytes={} ok={}",
+                u8::from(self.machine.ssh), bytes.map_or(0, str::len), u8::from(response.is_ok()),
+            ));
+        }
+        let response = response?;
         if let Some(error) = response["error"].as_str().filter(|s| !s.is_empty()) {
             return Err(anyhow!("{error}"));
         }
@@ -117,7 +126,12 @@ impl Update {
             if !matches!(decoder, Some((current, _)) if *current == size) {
                 *decoder = Some((size, Decoder::new(update.width, update.height)?));
             }
-            update.pixels = Some(decoder.as_mut().unwrap().1.decode(&data)?);
+            let started = crate::browser::perf::start();
+            let pixels = decoder.as_mut().unwrap().1.decode(&data)?;
+            if let Some(started) = started {
+                crate::browser::perf::record(started, "decode", format_args!("bytes={}", pixels.len()));
+            }
+            update.pixels = Some(pixels);
         }
         Ok(update)
     }
