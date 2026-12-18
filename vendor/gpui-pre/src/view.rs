@@ -539,8 +539,8 @@ fn prepaint_view(
                 let text_style = window.text_style();
                 let opacity = window.element_opacity();
 
-                // Opacity is compared by bits so that a NaN opacity still matches itself
-                // and the view keeps using its cache.
+                // Cached frame ranges do not include the accessibility tree or actions.
+                // Opacity is compared by bits so that a NaN opacity still matches itself.
                 if let Some(mut element_state) = element_state
                     && element_state.cache_key.bounds == bounds
                     && element_state.cache_key.content_mask == content_mask
@@ -548,6 +548,7 @@ fn prepaint_view(
                     && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
                     && !window.dirty_views.contains(&entity_id)
                     && !window.refreshing
+                    && !window.is_a11y_active()
                 {
                     let prepaint_start = window.prepaint_index();
                     window.reuse_prepaint(element_state.prepaint_range.clone());
