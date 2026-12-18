@@ -17,9 +17,51 @@ pub struct BrowserTab {
     pub url: String,
 }
 
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[derive(Default)]
+pub struct ClosedUrls(std::collections::VecDeque<String>);
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+impl ClosedUrls {
+    const LIMIT: usize = 20;
+
+    pub fn record(&mut self, url: &str) {
+        if crate::browser::web_origin(url).is_ok() {
+            self.0.push_front(url.into());
+            self.0.truncate(Self::LIMIT);
+        }
+    }
+
+    pub fn latest(&self) -> Option<&str> {
+        self.0.front().map(String::as_str)
+    }
+
+    pub fn consume(&mut self) {
+        self.0.pop_front();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(feature = "browser", target_os = "linux"))]
+    #[test]
+    fn closed_urls_accept_only_web_urls_and_keep_recent_entries_in_order() {
+        let mut urls = ClosedUrls::default();
+        for index in 0..25 {
+            urls.record(&format!("https://example.test/{index}"));
+        }
+        for url in ["about:blank", "file:///tmp/private", "https://user:pass@example.test", "https://"] {
+            urls.record(url);
+        }
+        for index in (5..25).rev() {
+            let expected = format!("https://example.test/{index}");
+            assert_eq!(urls.latest(), Some(expected.as_str()));
+            urls.consume();
+        }
+        assert_eq!(urls.latest(), None);
+    }
+
     #[test]
     fn malformed_restored_ids_cannot_alias_live_pages() {
         let mut tabs = BrowserTabs { items: vec![

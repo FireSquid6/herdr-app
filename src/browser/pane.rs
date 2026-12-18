@@ -67,6 +67,7 @@ pub struct BrowserPane {
     page_context: Option<super::context_menu::PageContext>,
     address_context: Option<AddressContext>,
     can_open_link_in_tab: bool,
+    can_reopen_tab: bool,
     uploads: u64,
     tabs: crate::browser_tabs::BrowserTabs,
     inactive: std::collections::HashMap<String, InactivePage>,
@@ -181,6 +182,7 @@ impl BrowserPane {
             page_context: None,
             address_context: None,
             can_open_link_in_tab: true,
+            can_reopen_tab: false,
         };
         view.publish_chrome();
         view
@@ -407,6 +409,13 @@ impl BrowserPane {
         crate::mods::deliver_command_to(self.chrome_copy, "focus_address");
         cx.notify();
     }
+    pub fn set_can_reopen(&mut self, can_reopen: bool, cx: &mut Context<Self>) {
+        if self.can_reopen_tab != can_reopen {
+            self.can_reopen_tab = can_reopen;
+            self.refresh_chrome(cx);
+        }
+    }
+
     fn publish_chrome(&self) {
         crate::browser_chrome::publish(&self.options.pane, serde_json::json!({
             "pane": self.options.pane, "workspace": self.options.workspace,
@@ -426,6 +435,7 @@ impl BrowserPane {
             "error": self.error.as_ref().or(self.status.error.as_ref()),
             "owner": self.browser.as_ref().map(|browser| browser.identifier().to_string()),
             "can_open_link_in_tab": self.can_open_link_in_tab,
+            "can_reopen_tab": self.can_reopen_tab,
             "clipboard_available": !self.closed && !self.options.remote && self.browser.is_some() && super::clipboard_available(),
             "clipboard_pending": self.clipboard.is_some(),
             "clipboard_transport_busy": super::clipboard_busy(),

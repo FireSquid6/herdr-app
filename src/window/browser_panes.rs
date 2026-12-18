@@ -105,6 +105,7 @@ impl AppWindow {
             }).map(|(pane, _)| pane.clone()).collect();
             self.close_browsers(gone, window, cx);
             self.browser_profiles.retain(|id, _| self.model.space(id).is_some());
+            self.closed_browser_urls.retain(|id, _| self.model.space(id).is_some_and(|space| space.machine.is_none()));
             for space in self.model.spaces.iter().filter(|s| s.machine.is_some()) {
                 browser_profiles::note_remote_profile(&mut self.browser_profiles, &space.id);
             }
@@ -154,6 +155,7 @@ impl AppWindow {
         self.close_browsers(stale, window, cx);
         if same { return; }
         self.browser_profiles.clear();
+        self.closed_browser_urls.clear();
     }
 
     #[cfg(all(feature = "browser", target_os = "linux"))]
@@ -188,6 +190,7 @@ impl AppWindow {
                 slot.view.update(cx, |view, cx| {
                     let copy = self.copies.get(&format!("{pane}#browser"));
                     view.set_chrome(copy.and_then(|c| c.root.clone()), copy.map_or(0, |c| c.id), cx);
+                    view.set_can_reopen(self.can_reopen_browser_tab(&slot.workspace, slot.ephemeral, slot.machine.as_deref()), cx);
                     if !shown { view.set_visible(false, window, cx); }
                     if let Some(Content::Browser { url, tabs }) = self.model.tab_of(pane).and_then(|t|t.root.find(pane)).and_then(|n|n.content()) {
                         view.sync_tabs(tabs.clone(), url, window, cx);
@@ -210,6 +213,7 @@ impl AppWindow {
                 let Some(runtime) = self.runtime.clone() else { continue };
                 if machine.is_none() && !ephemeral && !self.local_browser_allowed(&workspace) { continue; }
                 let view = cx.new(|cx| BrowserPane::new(options, runtime, window, cx));
+                view.update(cx, |view, cx| view.set_can_reopen(self.can_reopen_browser_tab(&workspace, ephemeral, machine.as_deref()), cx));
                 if let Some(copy) = self.copies.get(&format!("{pane}#browser")) {
                     view.update(cx, |view, cx| view.set_chrome(copy.root.clone(), copy.id, cx));
                 }
@@ -318,13 +322,35 @@ impl AppWindow {
         frame.child("Browser unavailable: requires the optional Linux browser build and runtime.").into_any_element()
     }
 
+    #[cfg(all(feature = "browser", target_os = "linux"))]
+    fn can_reopen_browser_tab(&self, workspace: &str, ephemeral: bool, machine: Option<&str>) -> bool {
+        !ephemeral && machine.is_none()
+            && self.closed_browser_urls.get(workspace).and_then(crate::browser_tabs::ClosedUrls::latest).is_some()
+    }
+
+    #[cfg(all(feature = "browser", target_os = "linux"))]
+    pub(super) fn remember_closed_browser_urls(&mut self, pane: &str) {
+        let Ok((space, owner)) = pane_owner(&self.model, pane) else { return };
+        if space.machine.is_some() { return; }
+        let Some(Content::Browser { url, tabs }) = owner.root.find(pane).and_then(Node::content) else { return };
+        if tabs.ephemeral { return; }
+        let mut tabs = tabs.clone();
+        tabs.ensure(url);
+        let urls = self.closed_browser_urls.entry(space.id.clone()).or_default();
+        for item in tabs.items.iter().filter(|item| item.id != tabs.selected) {
+            urls.record(&item.url);
+        }
+        if let Some(url) = tabs.url() { urls.record(url); }
+    }
+
     fn browser_tab_command(&mut self, name: &str, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
-        for key in ["tab", "url"] {
+        for key in ["pane", "tab", "url"] {
             if args.get(key).is_some_and(|v|!v.is_null() && !v.is_string()) { return Err(format!("{name} {key} must be a string")); }
         }
         let pane = Self::owned(args, "pane").or_else(|| self.model.focused_pane()).ok_or("no browser pane focused")?;
         let (space, owner_tab) = pane_owner(&self.model, &pane)?;
-        if name == "browser.tab.new" {
+        let reopen = name == "browser.tab.reopen";
+        if name == "browser.tab.new" || reopen {
             #[cfg(all(feature = "browser", target_os = "linux"))]
             self.require_browser_route(space.machine.as_deref())?;
             #[cfg(not(all(feature = "browser", target_os = "linux")))]
@@ -332,6 +358,8 @@ impl AppWindow {
         }
         let machine = space.machine.clone();
         self.require_document(machine.as_deref())?;
+        #[cfg(all(feature = "browser", target_os = "linux"))]
+        let workspace = space.id.clone();
         let tab = owner_tab.id.clone();
         // Only this exact browser-only final workspace may skip the terminal
         // confirmation. Never authorize closing a space containing any terminal.
@@ -356,7 +384,22 @@ impl AppWindow {
             }
             _ => Self::arg(args, "tab").unwrap_or(&next.selected).to_owned(),
         };
+        #[cfg(all(feature = "browser", target_os = "linux"))]
+        let closed_url = if name == "browser.tab.close" && machine.is_none() && !next.ephemeral {
+            next.items.iter().find(|item| item.id == target).map(|item| item.url.clone())
+        } else { None };
         let ok = match name {
+            #[cfg(all(feature = "browser", target_os = "linux"))]
+            "browser.tab.reopen" => {
+                if machine.is_some() || next.ephemeral {
+                    return Err("Reopen Closed Tab is available only in a local workspace browser pane".into());
+                }
+                let empty = "No recently closed browser tabs in this workspace";
+                let recent = self.closed_browser_urls.get_mut(&workspace).ok_or(empty)?;
+                next.insert(id.clone(), recent.latest().ok_or(empty)?.to_owned());
+                recent.consume();
+                true
+            }
             "browser.tab.new" => {
                 let input = Self::arg(args, "url").unwrap_or(&self.person.browser_url);
                 next.insert(id.clone(), settings::browser::target(input, &self.person.browser_search)); true
@@ -388,9 +431,14 @@ impl AppWindow {
             *url = next.url().unwrap().into();
             *tabs = next;
             #[cfg(all(feature = "browser", target_os = "linux"))]
-            self.reconcile_browser_selection(&pane, window, cx);
+            {
+                if let Some(url) = closed_url {
+                    self.closed_browser_urls.entry(workspace).or_default().record(&url);
+                }
+                self.reconcile_browser_selection(&pane, window, cx);
+            }
         }
-        Ok(json!({"pane":pane,"tab":if name == "browser.tab.new" { id } else { target }}))
+        Ok(json!({"pane":pane,"tab":if name == "browser.tab.new" || reopen { id } else { target }}))
     }
 
     /// Resolve model selection before any selected-page operation, without

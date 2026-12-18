@@ -122,6 +122,7 @@ export default class BrowserChrome extends View {
               .on_mouse_up("left", (_e, cx) => cx.stop_propagation())
               .on_click((_e, cx) => { cx.stop_propagation(); if (!s.closed) run("browser.tab.close", { pane: s.pane, tab: tab.id }); })
               .child(svg("mods/pane/close.svg").size(12)))))))
+        .child(this.button("browser-tab-reopen", "clock", s.can_reopen_tab ? "Reopen Closed Tab" : "No recently closed tabs to reopen", allowed && s.can_reopen_tab, action("tab.reopen")))
         .child(this.button("browser-tab-new", "plus", "New tab", allowed, action("tab.new"))))
       .child(h_flex().id("browser-toolbar").flex_none().p(6).gap(4).items_center().bg(t.chrome)
         .child(this.button("browser-back", "chevron-left", "Back", allowed && s.can_back, action("back")))

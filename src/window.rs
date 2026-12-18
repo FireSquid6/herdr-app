@@ -536,6 +536,8 @@ pub struct AppWindow {
     #[cfg(all(feature = "browser", target_os = "linux"))]
     browsers: HashMap<String, browser_panes::BrowserSlot>,
     #[cfg(all(feature = "browser", target_os = "linux"))]
+    closed_browser_urls: HashMap<String, crate::browser_tabs::ClosedUrls>,
+    #[cfg(all(feature = "browser", target_os = "linux"))]
     browser_profiles: HashMap<String, Rc<browser_profiles::Access>>,
     #[cfg(all(feature = "browser", target_os = "linux"))]
     browser_keys: browser_panes::BrowserKeys,
@@ -687,6 +689,8 @@ impl AppWindow {
             terms: HashMap::new(),
             #[cfg(all(feature = "browser", target_os = "linux"))]
             browsers: HashMap::new(),
+            #[cfg(all(feature = "browser", target_os = "linux"))]
+            closed_browser_urls: HashMap::new(),
             #[cfg(all(feature = "browser", target_os = "linux"))]
             browser_profiles: HashMap::new(),
             #[cfg(all(feature = "browser", target_os = "linux"))]
@@ -3785,6 +3789,11 @@ impl AppWindow {
                     args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
                     return self.dispatch("space.close", &args, person, window, cx);
                 }
+                #[cfg(all(feature = "browser", target_os = "linux"))]
+                if let Some(tab) = self.model.tab(&id) {
+                    let panes: Vec<_> = tab.root.panes().iter().map(|node| node.id.clone()).collect();
+                    for pane in panes { self.remember_closed_browser_urls(&pane); }
+                }
                 let (addrs, _) = self.model.remove_tab(&id);
                 self.close_terminals(addrs, cx);
             }
@@ -3847,7 +3856,7 @@ impl AppWindow {
                 self.answer(result);
             }
             // ---- browser panes (commands remain discoverable without the feature)
-            "browser.tab.next" | "browser.tab.prev" |
+            "browser.tab.next" | "browser.tab.prev" | "browser.tab.reopen" |
             "browser.tab.new" | "browser.tab.select" | "browser.tab.close" | "browser.tab.move" | "browser.new" | "browser.navigate" | "browser.back" | "browser.forward" | "browser.reload" | "browser.stop" | "browser.focus_address" | "browser.copy" | "browser.cut" | "browser.paste" | "browser.address_context" | "browser.context_action" => {
                 let result = self.browser_command(name, a, window, cx);
                 self.answer(result);
@@ -3882,6 +3891,8 @@ impl AppWindow {
                     return self.dispatch("tab.close", &json!({ "id": id }), person, window, cx);
                 }
                 let addr = self.model.address_of(&pane);
+                #[cfg(all(feature = "browser", target_os = "linux"))]
+                self.remember_closed_browser_urls(&pane);
                 self.model.remove_pane(&pane);
                 self.close_terminals(addr.into_iter().collect(), cx);
             }

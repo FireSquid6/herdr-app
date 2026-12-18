@@ -899,6 +899,10 @@ The main ones:
   `browser.tab.select {pane?, tab}`, `browser.tab.move {pane?, tab, index}`
   (zero-based index), and `browser.tab.close {pane?, tab?}` (selected by default).
   Closing the last browser tab closes the pane; `browser.new` still creates a pane.
+  `browser.tab.reopen {pane?}` (the clock button) opens the last closed HTTP(S)
+  URL as a fresh tab in the current local workspace browser pane. The workspace
+  keeps up to 20 URLs until the workspace closes or the app restarts. There is
+  no recovery of page state or grants, or from private or remote browser panes.
   The global `browser_chrome` mod owns the horizontal title/favicon/loading/close/+
   strip; drag between tabs to reorder. Tabs shrink to a minimum then scroll.
   `browserState(pane)` / `BrowserPage(pane)` describe/render the selected tab;

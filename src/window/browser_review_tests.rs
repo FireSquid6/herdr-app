@@ -291,6 +291,19 @@ fn browser_tab_model_commands(cx: &mut TestAppContext) {
         run(this, "browser.tab.close", json!({"pane":"page"}));
         assert!(this.model.tab_of("page").is_none());
         assert!(this.model.tab_of("term").is_some());
+
+        let other = super::Node::block("other-page", super::Content::Browser { url: "about:blank".into(), tabs: Default::default() });
+        this.model.add_space("other", "Other", "", super::Tab::with_pane("other-tab", "Browser", other));
+        let pane = run(this, "browser.new", json!({"space":"s","url":"about:blank"}))["pane"].clone();
+        let reopened = run(this, "browser.tab.reopen", json!({"pane":pane}));
+        assert_ne!(reopened["tab"], initial);
+        assert_ne!(reopened["tab"], id);
+        let node = this.model.tab_of(pane.as_str().unwrap()).unwrap().root.find(pane.as_str().unwrap()).unwrap();
+        let Some(super::Content::Browser { url, tabs }) = node.content() else { panic!() };
+        assert_eq!(url, "https://example.com", "last tab of the closed pane reopens first");
+        assert_eq!(tabs.items.len(), 2);
+        let reply = this.run_as("browser.tab.reopen", json!({"pane":"other-page"}), false, window, cx);
+        assert_eq!(reply["error"], "No recently closed browser tabs in this workspace");
     });
 }
 
