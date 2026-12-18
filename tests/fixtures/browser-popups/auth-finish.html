@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Owned auth child: loading</title>
+<style>body, button { font: 20px system-ui; } body { margin: 24px; }</style>
+<h1>Owned auth callback</h1>
+<p id="state"></p>
+<button id="finish" disabled>Return simulated result and close</button>
+<script>
+  (async () => {
+    const response = await fetch('/auth/cookie', {cache: 'no-store'});
+    const state = `Owned auth child: opener=${!!window.opener} cookie=${await response.text()}`;
+    document.title = document.querySelector('#state').textContent = state;
+    const finish = document.querySelector('#finish');
+    finish.disabled = false;
+    finish.onclick = () => {
+      window.opener?.postMessage('owned-auth-result', location.origin);
+      window.close();
+    };
+  })();
+</script>

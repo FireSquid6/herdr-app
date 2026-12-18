@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Owned auth: ready</title>
+<style>
+  body { font: 20px system-ui; margin: 24px; }
+  button { display: block; font: inherit; margin: 12px 0; }
+</style>
+<h1>Owned auth opener</h1>
+<button id="auth">Start simulated auth redirect</button>
+<button id="blank">Open blank then start auth</button>
+<button id="cookie">Check workspace cookie</button>
+<output id="result">ready</output>
+<script>
+  let child;
+  function report(text) {
+    document.querySelector('#result').value = text;
+    document.title = `Owned auth: ${text}`;
+  }
+  async function cookie() {
+    return (await fetch('/auth/cookie', {cache: 'no-store'})).text();
+  }
+  document.querySelector('#auth').onclick = () => {
+    child = window.open('/auth/start', '_blank', 'popup');
+    if (!child) report('redirect blocked');
+  };
+  document.querySelector('#blank').onclick = () => {
+    child = window.open('', '_blank', 'popup');
+    if (!child) return report('blank blocked');
+    child.document.title = 'Owned auth blank';
+    const next = child.document.createElement('a');
+    next.textContent = 'Continue to simulated auth';
+    next.href = `${location.origin}/auth/start`;
+    child.document.body.append(next);
+  };
+  document.querySelector('#cookie').onclick = async () => report(`cookie=${await cookie()}`);
+  window.addEventListener('message', async event => {
+    if (event.origin === location.origin && event.source === child && event.data === 'owned-auth-result') {
+      report(`${event.data} cookie=${await cookie()}`);
+    }
+  });
+</script>
