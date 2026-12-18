@@ -1015,10 +1015,7 @@ impl AppWindow {
         cx.intercept_keystrokes(move |event, window, cx| {
             let _ = this.update(cx, |this, cx| {
                 let mods = &event.keystroke.modifiers;
-                if event.keystroke.key == "escape" && this.cancel_browser_tab_drag(cx) {
-                    cx.stop_propagation();
-                    return;
-                }
+                let canceled_drag = event.keystroke.key == "escape" && this.cancel_browser_tab_drag(cx);
                 if event.keystroke.key == "escape" && mods.control && mods.shift && !mods.alt && !mods.platform {
                     let mut revoked = false;
                     for slot in this.browsers.values() {
@@ -1026,6 +1023,7 @@ impl AppWindow {
                     }
                     if revoked { cx.stop_propagation(); return; }
                 }
+                if canceled_drag { cx.stop_propagation(); return; }
                 let keys = &mut this.browser_keys;
                 if keys.pending_focus.take().is_some_and(|focus| !focus.is_focused(window)) {
                     keys.pending.clear();
