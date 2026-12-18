@@ -11,7 +11,7 @@ use std::{
 #[derive(Clone)]
 pub(super) struct Route {
     core: Arc<Core>,
-    machine: String,
+    machine: crate::mirror_sync::BrowserDestination,
 }
 
 impl Route {
@@ -23,7 +23,14 @@ impl Route {
         else {
             return Err(anyhow!("Remote browser route unavailable"));
         };
-        ensure!(!machine.trim().is_empty(), "Missing remote machine ID");
+        ensure!(!machine.id.trim().is_empty(), "Missing remote machine ID");
+        if machine.ssh {
+            ensure!(
+                core.hello["features"].as_array().is_some_and(|features|
+                    features.iter().any(|feature| feature == "browser_ssh_routing_v1")),
+                "The local Core lacks SSH Browser routing. Run a matching browser-enabled fork build."
+            );
+        }
         Ok(Self {
             core: core.clone(),
             machine: machine.clone(),
@@ -31,9 +38,13 @@ impl Route {
     }
 
     fn exchange(&self, session: &str, request: Value) -> Result<Value> {
+        let mut params = json!({"on": self.machine.id, "session":session, "request":request});
+        if self.machine.ssh {
+            params["transport"] = "ssh".into();
+        }
         let response = self.core.call_timeout(
             "browser.exchange",
-            json!({"on": self.machine, "session":session, "request":request}),
+            params,
             std::time::Duration::from_secs(20),
         )?;
         if let Some(error) = response["error"].as_str().filter(|s| !s.is_empty()) {
@@ -300,7 +311,11 @@ impl BrowserPane {
             Ok(Some(update)) => update,
             Err(error) => {
                 self.viewer = None;
-                self.status.loading = false;
+                self.revoke_agent(&self.tabs.selected.clone());
+                self.status = Default::default();
+                if let Some(image) = self.surface.borrow_mut().image.take() {
+                    let _ = window.drop_image(image);
+                }
                 self.error = Some(format!(
                     "Remote browser disconnected: {error:#}. Reload to retry."
                 ));
@@ -539,7 +554,7 @@ mod tests {
             profile_root: Default::default(),
             remote: true,
             remote_core: Some(core),
-            remote_machine: Some("peer".into()),
+            remote_machine: Some(crate::mirror_sync::BrowserDestination { id: "peer".into(), ssh: false }),
         };
         let (view, cx) =
             cx.add_window_view(|window, cx| BrowserPane::new(options, runtime, window, cx));
@@ -587,7 +602,7 @@ mod tests {
         });
         let route = Route {
             core,
-            machine: "machine-id".into(),
+            machine: crate::mirror_sync::BrowserDestination { id: "machine-id".into(), ssh: true },
         };
         let mut last = String::new();
         for _ in 0..2 {
@@ -612,6 +627,7 @@ mod tests {
             assert_ne!(last, session);
             last = session.into();
             assert_eq!(params["on"], "machine-id");
+            assert_eq!(params["transport"], "ssh");
             assert_eq!(params["request"]["op"], "open");
             assert_eq!(params["request"]["url"], "about:blank");
             assert_eq!(close["params"]["session"], session);

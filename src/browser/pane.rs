@@ -20,7 +20,7 @@ pub struct BrowserOptions {
     pub tabs: crate::browser_tabs::BrowserTabs,
     pub profile_root: PathBuf,
     pub remote: bool,
-    pub remote_machine: Option<String>,
+    pub remote_machine: Option<crate::mirror_sync::BrowserDestination>,
     pub remote_core: Option<Arc<crate::hc::Core>>,
 }
 pub enum BrowserEvent {

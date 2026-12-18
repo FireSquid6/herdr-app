@@ -6,9 +6,27 @@ use crate::{
 use serde_json::json;
 use std::{sync::mpsc, time::Duration};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserDestination {
+    pub id: String,
+    pub ssh: bool,
+}
+
+impl BrowserDestination {
+    pub fn registered(machine: &serde_json::Value) -> Option<Self> {
+        let id = machine["id"].as_str().filter(|id| !id.is_empty())?;
+        let ssh = machine["network"] != true;
+        if ssh && machine["via"] != false {
+            return None;
+        }
+        Some(Self { id: id.into(), ssh })
+    }
+}
+
 #[derive(Default)]
 pub struct Slot {
     pub network_peer: Option<String>,
+    pub browser_destination: Option<BrowserDestination>,
     pub document: Option<Document>,
     pub version: u64,
     pub available: bool,
@@ -115,6 +133,15 @@ pub fn round_timeout(core: &Core, work: Work, timeout: Duration) -> (String, Out
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_destination_distinguishes_registered_ssh_paired_and_custom_routes() {
+        let destination = |machine| BrowserDestination::registered(&machine).map(|target| (target.id, target.ssh));
+        assert_eq!(destination(json!({"id":"remote", "via":false})), Some(("remote".into(), true)));
+        assert_eq!(destination(json!({"id":"remote", "network":true})), Some(("remote".into(), false)));
+        assert_eq!(destination(json!({"id":"remote", "via":true})), None);
+        assert_eq!(destination(json!({"name":"local", "via":false})), None);
+    }
 
     #[test]
     fn layout_loading_ends_on_read_failure_and_restarts_on_reconnect() {

@@ -109,7 +109,7 @@ when finished. Human input pauses automation. Ctrl+Shift+Escape revokes all
 attachments. See `hc --skill` for CLI targeting, snapshots, assertions and MCP.
 
 `browser.new {url?, place?: "tab" | "right" | "down", space?, pane?, profile?: "ephemeral" | "workspace"}` opens a
-browser pane in a local or paired Herdr Network space. `browser.navigate {url, pane?}` accepts
+browser pane in a local space, a paired Herdr Network space, or a registered SSH space with an opted-in Browser worker. `browser.navigate {url, pane?}` accepts
 an HTTP(S) address or search terms.
 Ctrl-clicked terminal HTTP(S) links default to a new browser tab in the source
 space, or split right if it has no browser. Explicit terminal link handlers run
@@ -190,7 +190,7 @@ and pages blocked. Commands cannot approve reuse. Cross-space moves are
 blocked. In paired Herdr Network spaces, the remote core starts a sandboxed
 CEF worker per page. The app displays H.264 frames; networking and listener
 discovery run on that machine. Remote sessions have temporary profiles and
-no page clipboard or local fallback. SSH-only browser routing is not implemented. Disabled/other-OS builds preserve panes
+no page clipboard or local fallback. SSH Browser uses the existing Core connection; no pairing or port forwarding is needed. Disabled/other-OS builds preserve panes
 with an explanatory placeholder. Restored tab inspection/selection/reordering/closing
 remain available; new native pages and page navigation report unavailable.
 

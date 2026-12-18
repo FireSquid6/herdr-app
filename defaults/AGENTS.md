@@ -964,10 +964,11 @@ The main ones:
   Address menus retain the exact editor focus and UTF-16 selection; a changed
   address value/selection dismisses the menu rather than editing a stale range.
   Browser panes use normal pane focus, split, swap, zoom and close, and cannot
-  move across spaces. Paired remote panes stream H.264 from CEF on the remote
-  machine. Localhost discovery also runs there. No remote page clipboard,
-  shared cookies or local network fallback. SSH-only browser routing is
-  not implemented. Builds without browser support preserve saved panes and show
+  move across spaces. Paired and registered SSH panes stream H.264 from CEF on
+  the remote machine. SSH requires a destination core started with
+  `HERDR_BROWSER_SSH=1` and a configured worker. Localhost discovery runs there.
+  No remote page clipboard, shared cookies or local network fallback.
+  Builds without browser support preserve saved panes and show
   an explanatory placeholder; new native pages/navigation report unavailable, but restored tab selection, reordering and closing remain available.
   Legacy content `{ "url": "https://example.com" }` remains readable. Tabbed
   content adds `tabs: {items: [{id, url}], selected: id}` and keeps `url` for the
@@ -1127,7 +1128,7 @@ herdr-app commands    # every command and its arguments
 - When a person takes over, only that pane receives their input and agent
   mutations stop. Closing or restarting destroys its private files and asks
   for confirmation; hiding or quitting does not. Desktop panes work without
-  the browser feature. Unsupported local runtimes and unavailable paired
+  the browser feature. Unsupported local runtimes and unavailable remote
   peers fail closed; an app launch can access host files and the network.
 
 ## The person: `settings.json`

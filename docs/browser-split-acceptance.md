@@ -66,7 +66,8 @@ the parent PR's verification record; do not infer success from this checklist.
   Terminal, zoom and close remain usable.
 - Verify remote Browser choices are labeled Remote. Use an isolated paired
   Herdr Network fixture to check that splits stream from the source machine.
-  Unpaired and SSH-only routes must fail without creating a local page.
+  Repeat with an opted-in registered SSH machine. Unsupported or disconnected
+  routes must fail without creating a local page.
 
 Bind terminal splits with `pane.split:right` / `pane.split:down`, and browser
 splits with typed `browser.new` args containing `place: "right"` / `"down"`.

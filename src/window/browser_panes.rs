@@ -9,7 +9,7 @@ pub(super) struct BrowserSlot {
     workspace: String,
     ephemeral: bool,
     machine: Option<String>,
-    peer: Option<String>,
+    destination: Option<crate::mirror_sync::BrowserDestination>,
     url: String,
     pub view: Entity<BrowserPane>,
     _events: Subscription,
@@ -83,23 +83,24 @@ impl AppWindow {
     }
 
     #[cfg(all(feature = "browser", target_os = "linux"))]
-    fn browser_peer(&self, machine: Option<&str>) -> Option<String> {
-        self.documents.get(machine?)?.network_peer.clone()
+    fn browser_destination(&self, machine: Option<&str>) -> Option<crate::mirror_sync::BrowserDestination> {
+        self.documents.get(machine?)?.browser_destination.clone()
     }
 
     #[cfg(all(feature = "browser", target_os = "linux"))]
     fn require_browser_route(&self, machine: Option<&str>) -> Result<(), String> {
-        if machine.is_some() && self.browser_peer(machine).is_none() {
-            return Err("Remote browser route unavailable: direct networking is blocked. Pair this machine through Herdr Network.".into());
+        self.require_document(machine)?;
+        if machine.is_some() && self.browser_destination(machine).is_none() {
+            return Err("Remote Browser requires a registered SSH machine or paired Herdr Network machine.".into());
         }
-        self.require_document(machine)
+        Ok(())
     }
 
     pub(super) fn discard_stale_browsers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(all(feature = "browser", target_os = "linux"))]
         {
             let gone = self.browsers.iter().filter(|(pane, slot)| {
-                !slot.belongs_to(&self.model, pane) || slot.peer != self.browser_peer(slot.machine.as_deref())
+                !slot.belongs_to(&self.model, pane) || slot.destination != self.browser_destination(slot.machine.as_deref())
                     || (slot.machine.is_none() && self.remote_profile(&slot.workspace))
             }).map(|(pane, _)| pane.clone()).collect();
             self.close_browsers(gone, window, cx);
@@ -199,12 +200,12 @@ impl AppWindow {
                     slot.url = url.clone();
                     continue;
                 }
-                let peer = self.browser_peer(machine.as_deref());
+                let destination = self.browser_destination(machine.as_deref());
                 let ephemeral = tabs.ephemeral;
                 let options = BrowserOptions {
                     workspace: workspace.clone(), pane: pane.clone(), url: url.clone(), tabs,
                     profile_root: mods::app_dir().join("browser-profiles"), remote: machine.is_some(),
-                    remote_machine: peer.clone(), remote_core: peer.as_ref().map(|_| self.core.clone()),
+                    remote_machine: destination.clone(), remote_core: destination.as_ref().map(|_| self.core.clone()),
                 };
                 let Some(runtime) = self.runtime.clone() else { continue };
                 if machine.is_none() && !ephemeral && !self.local_browser_allowed(&workspace) { continue; }
@@ -241,7 +242,7 @@ impl AppWindow {
                     && !self.overlays.iter().any(|o| o.kind.modal_keys()) {
                     view.read(cx).focus_handle(cx).focus(window, cx);
                 }
-                self.browsers.insert(pane, BrowserSlot { workspace, ephemeral, machine, peer, url, view, _events: events });
+                self.browsers.insert(pane, BrowserSlot { workspace, ephemeral, machine, destination, url, view, _events: events });
             }
         }
         #[cfg(not(all(feature = "browser", target_os = "linux")))]

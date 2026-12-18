@@ -2543,6 +2543,9 @@ impl AppWindow {
                 let peer = machine["id"].as_str().filter(|id| !id.is_empty() && machine["network"] == true).map(str::to_owned);
                 changed |= slot.network_peer != peer;
                 slot.network_peer = peer;
+                let destination = crate::mirror_sync::BrowserDestination::registered(machine);
+                changed |= slot.browser_destination != destination;
+                slot.browser_destination = destination;
                 slot.connection(state == "connected", machine["since_ms"].as_u64(), reason);
                 slot.legacy_child_lifetime = crate::hc::legacy_child_lifetime(&machine["version"]);
             }
@@ -7454,12 +7457,13 @@ mod tests {
                     this.model.add_space("s1", "Fixture", "/fixture", crate::model::Tab::with_pane(
                         "tab1", "Fixture", super::Node::block("p1", content)));
                     this.model.space_mut("s1").unwrap().machine = remote.then(|| "remote-fixture".into());
+                    if remote { this.documents.entry("remote-fixture".into()).or_default().available = true; }
                     let before = this.model.tab("tab1").unwrap().root.clone();
                     for place in ["right", "down"] {
                         let result = this.run_as("browser.new", json!({"place":place,"pane":"p1"}), false, window, cx);
                         let error = result["error"].as_str().expect("creation must fail closed");
                         if cfg!(all(feature = "browser", target_os = "linux")) {
-                            assert!(error.contains("Remote browser route unavailable") && error.contains("blocked"), "{error}");
+                            assert!(error.contains("Remote Browser requires a registered SSH machine or paired Herdr Network machine"), "{error}");
                         } else { assert!(error.contains("Browser unavailable"), "{error}"); }
                         assert_eq!(this.model.tab("tab1").unwrap().root, before);
                         assert_eq!(this.model.focused_pane().as_deref(), Some("p1"));
