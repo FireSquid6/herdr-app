@@ -2539,6 +2539,9 @@ fn with_aria<E: StatefulInteractiveElement>(element: E, behavior: &Behavior) -> 
     if let Some(role) = behavior.role {
         element = element.role(role);
     }
+    if let Some(label) = behavior.accessibility_label.clone() {
+        element = element.aria_label(label);
+    }
     if let Some(selected) = behavior.aria_selected {
         element = element.aria_selected(selected);
     }
@@ -4133,6 +4136,11 @@ mod motion_identity_tests {
         );
         apply_behavior(&mut behavior, "aria_selected", &[Bridged::Bool(true)]);
         apply_behavior(&mut behavior, "aria_active_descendant", &[]);
+        apply_behavior(
+            &mut behavior,
+            "accessibility_label",
+            &[Bridged::Str("Owned option".to_owned())],
+        );
 
         let element = with_aria(div().id("option"), &behavior);
         assert_eq!(element.a11y_role(), Some(gpui::Role::ListBoxOption));
@@ -4140,6 +4148,7 @@ mod motion_identity_tests {
         let mut node = gpui::accesskit::Node::new(gpui::Role::Unknown);
         element.write_a11y_info(&mut node);
         assert_eq!(node.is_selected(), Some(true));
+        assert_eq!(node.label(), Some("Owned option"));
     }
 
     /// A tracked handle carries the tab order, because the element stops

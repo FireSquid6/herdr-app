@@ -142,7 +142,11 @@ fn semantic_node(raw: &Value, role_name: &str, backend: Option<i32>) -> Node {
     };
     let mut node = Node::new(role);
     if let Some(label) = text(&raw["name"]["value"]) {
-        node.set_label(label);
+        if role == Role::Label {
+            node.set_value(label);
+        } else {
+            node.set_label(label);
+        }
     }
     if let Some(description) = text(&raw["description"]["value"]) {
         node.set_description(description);

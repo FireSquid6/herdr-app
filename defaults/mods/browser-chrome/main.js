@@ -179,7 +179,7 @@ export default class BrowserChrome extends View {
         .child(this.button("browser-pane-menu", "layers", "Pane menu", true,
           () => run("pane.menu", { pane: s.pane })))
         .when(s.loading, el => el.child(div().id("browser-loading").role("status").accessibility_label("Page loading")
-          .child(svg("mods/workspace-chrome/spinner.svg").size(14).flex_none().text_color(t.accent).spin(900).tooltip("Loading…")))))
+          .tooltip("Loading…").child(svg("mods/workspace-chrome/spinner.svg").size(14).flex_none().text_color(t.accent).spin(900)))))
       .child(div().flex_none().px(10).py(4).text_size(11).text_color(t.dim)
         .child(`Workspace: ${s.workspace} · ${s.remote ? `Remote networking · localhost is ${s.remote_machine || "the remote machine"}` : "Local networking · localhost is this computer"}`))
       .when(Boolean(s.error), el => el.child(div().p(12).text_size(13).child(s.error)))

@@ -38,8 +38,10 @@ normal browser policy and sandboxing; an AT action is not an agent grant.
 
 Serve `tests/fixtures/browser-accessibility.html` from a loopback-only HTTP
 server. In a new ADM session, launch a private browser-enabled binary with a
-scratch `HERDR_APP_HOME` and core. Enable/query AT-SPI inside that session (for
-example `adm accessibility snapshot SESSION`). Open the fixture in a local pane:
+scratch `HERDR_APP_HOME` and core. Enable `org.a11y.Status.IsEnabled` on that
+workspace's private session bus, then query its AT-SPI bus with a client using
+`Accessible.GetRole`. The ADM 0.1 snapshot helper can omit AccessKit applications
+because it calls the optional `GetRoleName` method. Open the fixture in a local pane:
 
 1. Find the browser toolbar, address editor, tab list and selection in the app
    tree. Look for **Planet registration** as a heading, **Nickname** with the

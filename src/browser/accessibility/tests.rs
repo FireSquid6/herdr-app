@@ -4,7 +4,7 @@ fn browser_tree() -> Value {
     json!({"nodes":[
         {"nodeId":"1","frameId":"frame","role":{"value":"RootWebArea"},"childIds":["2","4","5","9","12"],"name":{"value":"AX fixture"}},
         {"nodeId":"2","ignored":true,"childIds":["3"]},
-        {"nodeId":"3","role":{"value":"heading"},"childIds":["1"],"name":{"value":"Form controls"},
+        {"nodeId":"3","role":{"value":"heading"},"childIds":["1","15"],"name":{"value":"Form controls"},
          "properties":[{"name":"level","value":{"value":2}}]},
         {"nodeId":"4","backendDOMNodeId":44,"role":{"value":"checkbox"},"name":{"value":"Notifications"},
          "properties":[{"name":"focusable","value":{"value":true}},{"name":"checked","value":{"value":"mixed"}}]},
@@ -14,7 +14,8 @@ fn browser_tree() -> Value {
          "properties":[{"name":"disabled","value":{"value":true}},{"name":"focusable","value":{"value":true}}]},
         {"nodeId":"12","role":{"value":"Iframe"},"childIds":["13"]},
         {"nodeId":"13","backendDOMNodeId":133,"role":{"value":"button"}},
-        {"nodeId":"14","backendDOMNodeId":144,"role":{"value":"button"}}
+        {"nodeId":"14","backendDOMNodeId":144,"role":{"value":"button"}},
+        {"nodeId":"15","role":{"value":"StaticText"},"name":{"value":"Form controls"}}
     ]})
 }
 
@@ -29,7 +30,10 @@ fn projects_hierarchy_names_values_focus_and_state() {
     };
     assert_eq!(heading.node.role(), Role::Heading);
     assert_eq!(heading.node.level(), Some(2));
-    assert!(heading.children.is_empty(), "cyclic reference is discarded");
+    assert_eq!(heading.children.len(), 1, "cyclic reference is discarded");
+    let text = &heading.children[0].node;
+    assert_eq!(text.role(), Role::Label);
+    assert_eq!(text.value(), Some("Form controls"));
     assert_eq!(checkbox.node.toggled(), Some(Toggled::Mixed));
     assert_eq!(input.node.label(), Some("Nickname"));
     assert_eq!(input.node.value(), Some("Aster"));
