@@ -24,3 +24,17 @@ opener on close is distinguishable from simply picking the adjacent tab. Check
 that the opener's original `browser_id` survives. Run the blank case separately
 before loading the cookie probes in fresh workspaces. Switching tabs preserves
 live CEF state; restarting Herdr does not restore a live opener relationship.
+
+## Recorded checks
+
+In the [private ADM run](browser-popups-acceptance.md#recorded-checks), the
+callback committed `/auth-finish.html` after both HTTP redirects and reported
+`opener=true cookie=shared`. Closing it selected the same native opener while
+another tab remained open. The opener independently reported
+`owned-auth-result cookie=shared`. The live blank popup painted its link and
+kept the same native ID after navigation to the callback. A fresh workspace and
+an ephemeral pane in the original workspace each reported `cookie=isolated`;
+after its own redirect flow, the ephemeral pane's popup read its newly set
+fixture cookie.
+Screenshots confirmed the explicit light background and readable text in the
+blank popup and at the callback. No real-provider testing was performed.

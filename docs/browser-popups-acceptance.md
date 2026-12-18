@@ -34,3 +34,20 @@ Herdr. On another origin, Chromium's same-origin, `noopener`, and opener
 isolation rules still apply. A restored tab can restore its URL, not a live
 opener or renderer. The native gate is deliberately fail-closed if the source
 becomes invalid or changes while a request is pending.
+
+## Recorded checks
+
+The private ADM run used a copied browser-enabled binary (SHA-256
+`777fcb071ddc311ed022b6642f35f1b76cf07eaecb52f7b727efb01136244467`). Real
+pointer input opened two loaded background tabs (middle and Ctrl-click) without
+changing the source selection or browser ID. The `_blank` link opened in front
+with no opener. The scripted popup opened in front, accepted typing, posted
+`owned-result`, and closed back to the same native opener; its WindowProxy then
+reported `closed=true`. Neither the unsolicited page nor an external protocol
+opened. Closing a pane with a live popup produced two CEF close callbacks;
+app shutdown completed before the private core and ADM session were removed.
+
+The browser-enabled Cargo `popup` filter passed seven tests, including the URL,
+disposition, and stale-source checks. Pending-source races were covered by the
+owner checks, not forced through real desktop input. Remote workers were not
+exercised by this local run.

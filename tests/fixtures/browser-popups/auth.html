@@ -2,7 +2,7 @@
 <meta charset="utf-8">
 <title>Owned auth: ready</title>
 <style>
-  body { font: 20px system-ui; margin: 24px; }
+  body { background: #fff; color: #202028; font: 20px system-ui; margin: 24px; }
   button { display: block; font: inherit; margin: 12px 0; }
 </style>
 <h1>Owned auth opener</h1>
@@ -27,6 +27,7 @@
     child = window.open('', '_blank', 'popup');
     if (!child) return report('blank blocked');
     child.document.title = 'Owned auth blank';
+    child.document.body.style.cssText = 'background: #fff; color: #202028; font: 20px system-ui; margin: 24px';
     const next = child.document.createElement('a');
     next.textContent = 'Continue to simulated auth';
     next.href = `${location.origin}/auth/start`;
