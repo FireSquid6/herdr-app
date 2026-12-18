@@ -132,6 +132,15 @@ Stop loading a browser pane.
 |---|---|
 | `pane` | no |
 
+## `browser.devtools`
+
+Inspect elements, computed styles, console and network for the selected live local browser tab.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `tab` | no |
+
 ## `browser.focus_address`
 
 Focus and select the browser pane's address field.

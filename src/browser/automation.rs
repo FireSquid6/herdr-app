@@ -1,6 +1,6 @@
 //! Per-tab CEF UI-thread automation. The caller owns deadlines and grants,
 //! including the separate sensitive grant for `response` and explicit `eval`.
-mod history;
+pub(super) mod history;
 mod semantic;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -9,7 +9,8 @@ use cef::{rc::Rc as _, *};
 use gpui::http_client::Url;
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicI32, Ordering},
@@ -162,21 +163,64 @@ fn unwrap_result(method: &str, mut result: Value, explicit_eval: bool) -> Result
 
 // Clipboard fences count up from one. Keep a separate, process-wide high range.
 static NEXT_ID: AtomicI32 = AtomicI32::new(1 << 30);
-fn next_id() -> Result<i32> {
+pub(super) fn next_id() -> Result<i32> {
     NEXT_ID
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
         .map_err(|_| anyhow::anyhow!("automation ids exhausted"))
 }
-fn send(host: &BrowserHost, method: &str, params: &Value) -> Result<()> {
+pub(super) fn send(host: &BrowserHost, method: &str, params: &Value) -> Result<()> {
     submit(host, next_id()?, method, params)
 }
-fn submit(host: &BrowserHost, id: i32, method: &str, params: &Value) -> Result<()> {
+pub(super) fn submit(host: &BrowserHost, id: i32, method: &str, params: &Value) -> Result<()> {
     let packet = serde_json::to_vec(&json!({"id":id,"method":method,"params":params}))?;
     ensure!(
         host.send_dev_tools_message(Some(&packet)) == 1,
         "could not submit browser command"
     );
     Ok(())
+}
+
+thread_local! {
+    static DIAGNOSTIC_USERS: RefCell<HashMap<i32, usize>> = RefCell::default();
+}
+
+// CEF shares these in-process protocol domains between observers of a host.
+pub(super) struct Diagnostics {
+    host: BrowserHost,
+    browser: i32,
+}
+
+impl Diagnostics {
+    pub(super) fn enable(host: &BrowserHost) -> Result<Self> {
+        let browser = host.browser().context("missing browser for diagnostics")?.identifier();
+        let first = DIAGNOSTIC_USERS.with_borrow_mut(|users| {
+            let count = users.entry(browser).or_default();
+            *count += 1;
+            *count == 1
+        });
+        let lease = Self { host: host.clone(), browser };
+        if first {
+            send(host, "Runtime.enable", &json!({}))?;
+            send(host, "Network.enable", &json!({"maxTotalBufferSize":8388608,"maxResourceBufferSize":1048576,"maxPostDataSize":0}))?;
+        }
+        Ok(lease)
+    }
+}
+
+impl Drop for Diagnostics {
+    fn drop(&mut self) {
+        let last = DIAGNOSTIC_USERS.with_borrow_mut(|users| {
+            let count = users.get_mut(&self.browser).expect("active diagnostics lease");
+            *count -= 1;
+            if *count != 0 { return false; }
+            users.remove(&self.browser);
+            true
+        });
+        if last {
+            let _ = send(&self.host, "Network.disable", &json!({}));
+            let _ = send(&self.host, "Runtime.disable", &json!({}));
+        }
+    }
 }
 
 #[derive(Default)]
@@ -512,6 +556,7 @@ struct Pending {
 pub struct Engine {
     host: BrowserHost,
     pressed: Option<(&'static str, Value)>,
+    _diagnostics: Diagnostics,
     _registration: Registration,
     shared: Shared,
     pending: Option<Pending>,
@@ -527,24 +572,25 @@ impl Engine {
         let registration = host
             .add_dev_tools_message_observer(Some(&mut observer))
             .context("could not observe browser")?;
-        let engine = Self {
+        send(&host, "Page.enable", &json!({}))?;
+        let diagnostics = match Diagnostics::enable(&host) {
+            Ok(diagnostics) => diagnostics,
+            Err(error) => {
+                let _ = send(&host, "Page.disable", &json!({}));
+                return Err(error);
+            }
+        };
+        Ok(Self {
             host,
             pressed: None,
+            _diagnostics: diagnostics,
             _registration: registration,
             shared,
             pending: None,
             viewport: false,
             media: false,
             fetch: false,
-        };
-        send(&engine.host, "Page.enable", &json!({}))?;
-        send(&engine.host, "Runtime.enable", &json!({}))?;
-        send(
-            &engine.host,
-            "Network.enable",
-            &json!({"maxTotalBufferSize":8388608,"maxResourceBufferSize":1048576,"maxPostDataSize":0}),
-        )?;
-        Ok(engine)
+        })
     }
 
     pub fn start(&mut self, request: Value) -> Result<()> {
@@ -756,8 +802,6 @@ impl Drop for Engine {
                 &json!({"features":[]}),
             );
         }
-        for method in ["Network.disable", "Runtime.disable", "Page.disable"] {
-            let _ = send(&self.host, method, &json!({}));
-        }
+        let _ = send(&self.host, "Page.disable", &json!({}));
     }
 }

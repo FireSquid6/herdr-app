@@ -6,6 +6,7 @@ mod bridge;
 mod clipboard_shuttle;
 pub(crate) mod codec;
 mod context_menu;
+mod devtools;
 mod favicon;
 mod files;
 mod pane;

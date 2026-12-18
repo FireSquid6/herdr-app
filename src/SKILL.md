@@ -142,6 +142,10 @@ Loaded inactive tabs retain live state/history without hidden frame uploads.
 Restart restores IDs/order/URLs/selection lazily, not forms/JS/history.
 `BrowserPage(pane)` and legacy navigation commands still target the selected page.
 
+`browser.devtools {pane?, tab?}` opens a human-only, read-only inspector
+(Elements, computed styles, Console and Network) for the focused live local tab. It exposes no page data to the caller and
+cannot inspect a paired or SSH worker. It does not replace agent approvals.
+
 `browser.back`, `browser.forward`, `browser.reload`, `browser.stop` and
 `browser.focus_address` take optional `pane`
 (default: focused browser). Configure `browser_url` (`about:blank` by default,

@@ -941,7 +941,10 @@ The main ones:
   `browser.navigate {url, pane?}` accepts an HTTP(S) address or search terms;
   `browser.back {pane?}`, `browser.forward {pane?}`, `browser.reload {pane?}`,
   `browser.stop {pane?}`, `browser.focus_address {pane?}` target the focused
-  browser by default. `herdr-app ls` includes each tab's `panes` with browser
+  browser by default. `browser.devtools {pane?, tab?}` opens a read-only
+  inspector (Elements, computed styles, Console and Network) for the person in
+  the focused live local tab; it returns no page data and grants no agent access.
+  Close or Esc dismisses it. `herdr-app ls` includes each tab's `panes` with browser
   pane IDs, last URLs, durable `browser_tabs` and live `browser_state`; the existing `terminals` array remains available. Bind these in `keys.json` or invoke from a personal mod;
   see the `browser` defaults above. Explicit global/layout keys take
   precedence while a browser or its address field has focus. Ordinary page

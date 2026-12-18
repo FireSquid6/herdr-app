@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>DevTools fixture one</title>
+<h1 id="first-heading" style="color: rgb(10, 80, 40)">DevTools fixture one</h1>
+<button id="change">Add a live DOM marker</button>
+<a href="two.html">Navigate to fixture two</a>
+<script>
+  document.getElementById('change').addEventListener('click', () => {
+    const marker = document.createElement('p');
+    marker.dataset.inspection = 'fixture-' + 'one-live';
+    marker.textContent = 'Live DOM marker added.';
+    document.body.append(marker);
+    console.log('fixture one DevTools console event');
+    fetch('two.html?not-in-network-panel=1');
+  }, { once: true });
+</script>
+</html>

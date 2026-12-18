@@ -43,6 +43,70 @@ fn pane_owner<'a>(model: &'a Model, pane: &str) -> Result<(&'a crate::model::Spa
 }
 
 #[cfg(all(feature = "browser", target_os = "linux"))]
+fn devtools_pane(model: &Model, shown: bool, args: &Value) -> Result<String, &'static str> {
+    for key in ["pane", "tab"] {
+        if args
+            .get(key)
+            .is_some_and(|value| !value.is_null() && !value.is_string())
+        {
+            return Err("DevTools pane and tab must be strings");
+        }
+    }
+    let focused = model.focused_pane().ok_or("no browser pane focused")?;
+    let pane = args["pane"].as_str().unwrap_or(&focused);
+    let (space, owner) = pane_owner(model, pane)?;
+    if space.machine.is_some() {
+        return Err("DevTools is only available for local browser tabs");
+    }
+    if !shown
+        || pane != focused
+        || model.active_space().map(|active| &active.id) != Some(&space.id)
+        || model.active_tab().map(|active| &active.id) != Some(&owner.id)
+    {
+        return Err("DevTools requires the focused browser pane in the shown workspace tab");
+    }
+    let node = owner.shown().visible_blocks().into_iter().find(|node| node.id == pane);
+    let Some(Content::Browser { tabs, url }) = node.and_then(|node| node.content()) else {
+        return Err("DevTools requires a visible browser pane");
+    };
+    let mut tabs = tabs.clone();
+    tabs.ensure(url);
+    if args["tab"].as_str().is_some_and(|tab| tab != tabs.selected) {
+        return Err("DevTools target is no longer the selected browser tab");
+    }
+    Ok(focused)
+}
+
+#[cfg(all(test, feature = "browser", target_os = "linux"))]
+#[::core::prelude::v1::test]
+fn devtools_rejects_cross_workspace_remote_hidden_and_stale_targets() {
+    let mut model = Model::default();
+    for (space, tab, pane) in [("one", "t1", "p1"), ("two", "t2", "p2")] {
+        let url = "https://fixture.test".to_owned();
+        let mut tabs = crate::browser_tabs::BrowserTabs::default();
+        tabs.ensure(&url);
+        tabs.insert("selected".into(), url.clone());
+        let tab = Tab::with_pane(tab, tab, Node::block(pane, Content::Browser { url, tabs }));
+        model.add_space(space, space, "", tab);
+    }
+    model.active = Some("one".into());
+    assert_eq!(
+        devtools_pane(&model, true, &json!({"tab":"selected"})),
+        Ok("p1".into())
+    );
+    assert!(devtools_pane(&model, true, &json!({"pane":"p2"})).is_err());
+    assert!(devtools_pane(&model, true, &json!({"tab":"initial"})).is_err());
+    assert!(devtools_pane(&model, true, &json!({"pane":42})).is_err());
+    assert!(devtools_pane(&model, false, &json!({})).is_err());
+
+    model.space_mut("one").unwrap().machine = Some("remote".into());
+    assert_eq!(
+        devtools_pane(&model, true, &json!({})),
+        Err("DevTools is only available for local browser tabs")
+    );
+}
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
 fn targets_changed(current: &Model, next: &Model, pane: &str) -> bool {
     let targets = |model: &Model| {
         let content = model.tab_of(pane)?.root.find(pane)?.content()?;
@@ -752,6 +816,13 @@ impl AppWindow {
         #[cfg(all(feature = "browser", target_os = "linux"))]
         {
             if name == "browser.tab.move_to_pane" { return self.move_browser_tab(args, window, cx); }
+            if name == "browser.devtools" {
+                let pane = devtools_pane(&self.model, self.shows_tab(), args)?;
+                let view = self.reconcile_browser_selection(&pane, window, cx)
+                    .ok_or("DevTools requires a live local browser page")?;
+                view.update(cx, |view, cx| view.open_devtools(window, cx))?;
+                return Ok(json!({"pane":pane}));
+            }
             if name == "browser.new" {
                 let place = Self::arg(args, "place").unwrap_or("tab");
                 if !matches!(place, "tab" | "right" | "down") { return Err("browser.new place is tab, right or down".into()); }

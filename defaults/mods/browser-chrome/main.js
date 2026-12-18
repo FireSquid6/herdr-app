@@ -41,7 +41,7 @@ export default class BrowserChrome extends View {
     return div().id(id).size(28).flex_none().flex().items_center().justify_center()
       .rounded(6).text_color(t.muted).tooltip(title).opacity(enabled ? 1 : 0.35)
       .when(enabled, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)).on_click(action))
-      .child(icon === "plus" ? "+" : svg(icon === "refresh" ? "frame/settings/refresh.svg" : `mods/workspace-chrome/${icon}.svg`).size(15));
+      .child(icon === "plus" ? "+" : icon === "devtools" ? "‹/›" : svg(icon === "refresh" ? "frame/settings/refresh.svg" : `mods/workspace-chrome/${icon}.svg`).size(15));
   }
   contextMenu(s) {
     const menu = s.context;
@@ -158,6 +158,9 @@ export default class BrowserChrome extends View {
         .when(Boolean(s.move_targets?.length), el => el.child(this.button("browser-tab-move-pane", "panel-right", "Move Tab to Browser Pane", allowed,
           (_e, cx) => { this.moveTab = s.selected_tab; cx.notify(); })))
         .child(this.button("browser-tab-reopen", "clock", s.can_reopen_tab ? "Reopen Closed Tab" : "No recently closed tabs to reopen", allowed && s.can_reopen_tab, action("tab.reopen")))
+        .when(allowed && !s.remote && s.owner && s.url !== "about:blank", el => el
+          .child(this.button("browser-devtools", "devtools", "DevTools (local tab)", true,
+            () => run("browser.devtools", { pane: s.pane, tab: s.selected_tab }))))
         .child(this.button("browser-pane-menu", "layers", "Pane menu", true,
           () => run("pane.menu", { pane: s.pane })))
         .when(s.loading, el => el.child(svg("mods/workspace-chrome/spinner.svg").size(14).flex_none().text_color(t.accent).spin(900).tooltip("Loading…"))))

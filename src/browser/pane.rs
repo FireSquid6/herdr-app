@@ -1,4 +1,5 @@
 mod agents;
+mod devtools;
 mod files;
 mod home;
 mod remote;
@@ -79,6 +80,7 @@ pub struct BrowserPane {
     agents: std::collections::HashMap<String,agents::Session>,
     file_prompt_open: bool,
     file_notice: Option<(String, bool)>,
+    devtools: Option<devtools::DevTools>,
     clipboard: Option<ClipboardOperation>,
     clipboard_ready: bool,
     clipboard_busy: bool,
@@ -177,6 +179,7 @@ impl BrowserPane {
             agents: Default::default(),
             file_prompt_open: false,
             file_notice: None,
+            devtools: None,
             uploads: 0,
             tabs: options.tabs.clone(),
             inactive: Default::default(),
@@ -293,6 +296,7 @@ impl BrowserPane {
         if self.closed { return; }
         let changed = self.tabs != tabs;
         if tabs.selected != self.tabs.selected {
+            self.close_devtools(window, cx);
             self.home = None;
             // Revoke capabilities BEFORE swapping the native browser/callback owner.
             self.invalidate_editing();
@@ -373,7 +377,7 @@ impl BrowserPane {
 
     /// Hidden pages retain their last atlas image and process lifecycle/navigation
     /// events, but do not create browsers, accept paint copies or upload images.
-    pub fn set_visible(&mut self, visible: bool, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_visible(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.closed || self.visible == visible {
             return;
         }
@@ -391,6 +395,7 @@ impl BrowserPane {
         }
         if !visible {
             self.shared.abandon_file_prompt();
+            self.close_devtools(window, cx);
             self.invalidate_editing();
             self.shared.mailbox.take();
         }
@@ -413,6 +418,7 @@ impl BrowserPane {
             return;
         }
         self.closed = true;
+        self.devtools = None;
         self.agents.clear();
         if self.options.tabs.ephemeral && !self.options.remote { super::release_memory_context(&self.options.pane); }
         self.viewer = None;
@@ -444,10 +450,11 @@ impl BrowserPane {
         !self.closed
             && self.tabs.items.iter().any(|item| item.id == tab && item.url == url)
     }
-    pub fn navigate(&mut self, url: String, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn navigate(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.closed {
             return;
         }
+        self.close_devtools(window, cx);
         self.user_takeover(cx);
         self.invalidate_editing();
         self.shared.abandon_file_prompt();
@@ -474,7 +481,8 @@ impl BrowserPane {
         }
         cx.notify();
     }
-    pub fn back(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_devtools(window, cx);
         self.user_takeover(cx);
         self.invalidate_editing();
         self.shared.abandon_file_prompt();
@@ -484,7 +492,8 @@ impl BrowserPane {
             b.go_back();
         }
     }
-    pub fn forward(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_devtools(window, cx);
         self.user_takeover(cx);
         self.invalidate_editing();
         self.shared.abandon_file_prompt();
@@ -494,7 +503,8 @@ impl BrowserPane {
             b.go_forward();
         }
     }
-    pub fn reload(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_devtools(window, cx);
         self.user_takeover(cx);
         if self.options.remote && self.error.take().is_some() {
             self.page_view.update(cx, |_, cx| cx.notify());
@@ -609,6 +619,7 @@ impl BrowserPane {
     }
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closed { return; }
+        self.tick_devtools(window, cx);
         self.agent_tick(cx);
         if self.options.remote {
             self.remote_tick(window, cx);
@@ -950,6 +961,7 @@ impl Render for BrowserPane {
             .when_some(self.agent_bar(cx), |el, bar| el.child(bar))
             .when_some(self.file_bar(cx), |el, bar| el.child(bar))
             .when_some(self.chrome.clone(), |el, root| el.child(div().flex_1().min_h_0().child(root)))
+            .when_some(self.render_devtools(cx), |el, tools| el.child(tools))
 
     }
 }

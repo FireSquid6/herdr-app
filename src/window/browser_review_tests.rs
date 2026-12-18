@@ -537,7 +537,7 @@ fn browser_context_default_off(cx: &mut TestAppContext) {
     if !running_alone("browser_context_default_off") { return; }
     let (view, cx) = review_browser_window(cx);
     view.update_in(cx, |this, window, cx| {
-        for name in ["browser.copy", "browser.cut", "browser.paste", "browser.address_context", "browser.context_action"] {
+        for name in ["browser.copy", "browser.cut", "browser.paste", "browser.address_context", "browser.context_action", "browser.devtools"] {
             let args = match name {
                 "browser.address_context" => json!({"pane":"page", "owner":"7"}),
                 "browser.context_action" => json!({"pane":"page", "token":"1", "action":"open_link_new_tab"}),

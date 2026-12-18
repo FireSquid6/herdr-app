@@ -47,6 +47,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("browser.forward", &[opt("pane")], "Go forward in the browser pane's live session."),
     cmd("browser.reload", &[opt("pane")], "Reload a browser pane."),
     cmd("browser.stop", &[opt("pane")], "Stop loading a browser pane."),
+    cmd("browser.devtools", &[opt("pane"), opt("tab")], "Inspect elements, computed styles, console and network for the selected live local browser tab."),
     cmd("browser.focus_address", &[opt("pane")], "Focus and select the browser pane's address field."),
     cmd("browser.copy", &[opt("pane")], "Copy text from the focused browser page or address editor; page requests complete asynchronously."),
     cmd("browser.cut", &[opt("pane")], "Cut text from the focused browser page or address editor; page requests complete asynchronously."),

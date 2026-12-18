@@ -7,7 +7,7 @@ use std::{collections::VecDeque, sync::LazyLock};
 const LIMIT: usize = 200;
 
 #[derive(Default)]
-pub(super) struct History {
+pub(in crate::browser) struct History {
     requests: VecDeque<Request>,
     messages: VecDeque<Value>,
     serial: u64,
@@ -79,7 +79,7 @@ fn console_text(event: &Value) -> String {
 }
 
 impl History {
-    pub(super) fn event(&mut self, method: &str, event: Value) {
+    pub(in crate::browser) fn event(&mut self, method: &str, event: Value) {
         match method {
             "Page.frameNavigated" | "Page.navigatedWithinDocument"
                 if event["frame"]["parentId"].is_null() =>
@@ -156,7 +156,7 @@ impl History {
             row.readable && row.entry["id"] == id && row.origin.as_deref() == Some(origin)
         })
     }
-    pub(super) fn network(&self, failed: bool) -> Value {
+    pub(in crate::browser) fn network(&self, failed: bool) -> Value {
         let entries: Vec<_> = self
             .requests
             .iter()
@@ -165,7 +165,7 @@ impl History {
             .collect();
         json!({"entries":entries})
     }
-    pub(super) fn console(&self, level: Option<&str>) -> Value {
+    pub(in crate::browser) fn console(&self, level: Option<&str>) -> Value {
         let entries: Vec<_> = self
             .messages
             .iter()
