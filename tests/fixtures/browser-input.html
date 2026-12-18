@@ -2,6 +2,7 @@
 <meta charset="utf-8">
 <title>Local browser input fixture</title>
 <style>
+  html { color: #202028; background: #fff; }
   body { font: 20px sans-serif; margin: 16px; }
   textarea { display: block; width: min(90%, 29rem); height: 3rem; font: inherit; }
   #source, #target { display: inline-flex; width: 7rem; height: 4rem; align-items: center;
@@ -27,6 +28,11 @@
   for (const event of ['compositionstart', 'compositionupdate', 'compositionend', 'input']) {
     editor.addEventListener(event, e => report(event, {data: e.data, value: editor.value}));
   }
+  editor.addEventListener('select', () => {
+    if (editor.selectionStart === 0 && editor.selectionEnd === editor.value.length) {
+      report('select-all', {value: editor.value});
+    }
+  });
   document.addEventListener('mouseup', e => report('mouseup', {button: e.button,
     buttons: e.buttons, selection: String(getSelection())}));
   document.querySelector('#source').addEventListener('dragstart', e => {
@@ -36,7 +42,11 @@
   });
   document.querySelector('#source').addEventListener('dragend', e => report('dragend', {effect: e.dataTransfer.dropEffect}));
   let reportedOver = false;
-  target.addEventListener('dragenter', () => { reportedOver = false; });
+  target.addEventListener('dragenter', e => {
+    e.preventDefault();
+    reportedOver = false;
+    report('dragenter');
+  });
   target.addEventListener('dragover', e => {
     e.preventDefault();
     if (!reportedOver) report('dragover');

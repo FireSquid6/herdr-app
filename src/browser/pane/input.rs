@@ -8,6 +8,13 @@ use gpui::{
 };
 use std::{ops::Range, sync::atomic::Ordering};
 
+// CEF's C entry points require a non-null range even on Linux, where Blink
+// replaces the current selection/composition instead of an explicit range.
+const IMPLICIT_IME_RANGE: cef::Range = cef::Range {
+    from: u32::MAX,
+    to: u32::MAX,
+};
+
 const BUTTONS: [(MouseButton, MouseButtonType); 3] = [
     (MouseButton::Left, MouseButtonType::LEFT),
     (MouseButton::Middle, MouseButtonType::MIDDLE),
@@ -174,17 +181,16 @@ impl BrowserPane {
         self.shared.drag_armed.store(false, Ordering::Release);
         self.take_drag();
         if let Some(host) = self.local_host() {
-            if self.pointer.drag.is_some() {
-                self.end_drag(&host, None);
-            }
+            let mouse = self
+                .pointer
+                .last
+                .map(|(position, modifiers)| self.mouse(position, key_modifiers(&modifiers)));
+            self.end_drag(&host, mouse.as_ref(), false);
             if self.pointer.captured() {
                 host.send_capture_lost_event();
             }
-            if self.pointer.hovered
-                && let Some((position, modifiers)) = self.pointer.last
-            {
-                let mouse = self.mouse(position, key_modifiers(&modifiers));
-                host.send_mouse_move_event(Some(&mouse), 1);
+            if self.pointer.hovered && mouse.is_some() {
+                host.send_mouse_move_event(mouse.as_ref(), 1);
             }
         }
         self.pointer = Pointer::default();
@@ -255,7 +261,7 @@ impl BrowserPane {
         self.take_drag();
         let mouse = self.mouse(event.position, self.pointer.flags(&event.modifiers));
         if event.button == MouseButton::Left && self.pointer.drag.is_some() {
-            self.end_drag(&host, inside.then_some(&mouse));
+            self.end_drag(&host, Some(&mouse), inside);
         } else {
             host.send_mouse_click_event(Some(&mouse), BUTTONS[index].1, 1, count);
         }
@@ -267,18 +273,27 @@ impl BrowserPane {
         true
     }
 
-    fn end_drag(&mut self, host: &cef::BrowserHost, drop: Option<&cef::MouseEvent>) {
+    fn end_drag(
+        &mut self,
+        host: &cef::BrowserHost,
+        mouse: Option<&cef::MouseEvent>,
+        released_inside: bool,
+    ) {
         let Some(drag) = self.pointer.drag.take() else {
             return;
         };
-        let effect = self.shared.drag_effect.swap(0, Ordering::AcqRel) & drag.allowed.as_ref().0;
         let target = std::mem::take(&mut self.pointer.entered);
-        if let Some(mouse) = drop.filter(|_| target && effect != 0) {
-            host.drag_target_drop(Some(mouse));
-            let effect = DragOperationsMask::from(cef::sys::cef_drag_operations_mask_t(effect));
-            host.drag_source_ended_at(mouse.x, mouse.y, effect);
+        let last_effect = self.shared.drag_effect.swap(0, Ordering::AcqRel);
+        let mut effect = DragOperationsMask::default();
+        if target && released_inside && mouse.is_some() {
+            host.drag_target_drop(mouse);
+            effect =
+                cef::sys::cef_drag_operations_mask_t(last_effect & drag.allowed.as_ref().0).into();
         } else if target {
             host.drag_target_drag_leave();
+        }
+        if let Some(mouse) = mouse {
+            host.drag_source_ended_at(mouse.x, mouse.y, effect);
         }
         host.drag_source_system_drag_ended();
     }
@@ -376,8 +391,7 @@ impl EntityInputHandler for BrowserPane {
         if let Ok(mut bounds) = self.shared.ime_bounds.lock() {
             bounds.clear();
         }
-        // Blink replaces the live selection (or current composition) itself on Linux.
-        host.ime_commit_text(Some(&text.into()), None, 0);
+        host.ime_commit_text(Some(&text.into()), Some(&IMPLICIT_IME_RANGE), 0);
     }
 
     fn replace_and_mark_text_in_range(
@@ -417,7 +431,12 @@ impl EntityInputHandler for BrowserPane {
             color: 0xff000000,
             ..Default::default()
         }];
-        host.ime_set_composition(Some(&text.into()), Some(&underlines), None, Some(&selected));
+        host.ime_set_composition(
+            Some(&text.into()),
+            Some(&underlines),
+            Some(&IMPLICIT_IME_RANGE),
+            Some(&selected),
+        );
     }
 
     fn bounds_for_range(

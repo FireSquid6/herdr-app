@@ -105,6 +105,7 @@ wrap_render_handler! {
             data.reset_file_contents();
             data.clear_filenames();
             *request = Some(ContentDrag { data, allowed });
+            tracing::trace!(?allowed, "accepted drag from local pointer capture");
             1
         }
         fn update_drag_cursor(&self, _browser: Option<&mut Browser>, operation: DragOperationsMask) {
