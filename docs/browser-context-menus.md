@@ -103,7 +103,8 @@ Normal editing aliases are Ctrl+C/X/V, Ctrl+Shift+V (plain-text Paste / MatchSty
 equivalent), Ctrl+Insert (Copy), Shift+Insert (Paste), Shift+Delete (Cut), without
 Alt/Meta. Ctrl+Shift+C/X/Insert/Delete are not clipboard aliases. Explicit custom
 global/layout bindings retain precedence over the `browser` shortcuts in
-`keys.json`. Popup/opener behavior (#6) and reopen (#7) remain deferred.
+`keys.json`. See [popup and opener behavior](browser-popup-auth.md). Reopening a
+closed local workspace tab loads its URL in a fresh page without restoring its opener.
 
 ## Evidence and remaining acceptance
 
