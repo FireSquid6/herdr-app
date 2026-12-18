@@ -292,7 +292,8 @@ impl AppWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{BrowserTabs, strip_drop};
+    use gpui::{Bounds, point, px, size};
 
     #[test]
     fn browser_tab_strip_gaps_are_not_split_zones() {
