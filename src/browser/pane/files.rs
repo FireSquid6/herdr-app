@@ -2,7 +2,7 @@ use super::BrowserPane;
 use crate::browser::files::{PromptKind, Selection};
 use cef::ImplBrowser;
 use gpui::{prelude::*, *};
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Instant};
 
 impl BrowserPane {
     pub(super) fn arm_files(&self, window: &Window) {
@@ -11,7 +11,8 @@ impl BrowserPane {
             && self.page_focus.is_focused(window)
             && let Some(browser) = &self.browser
         {
-            self.shared.file_gesture(browser.identifier());
+            self.shared
+                .file_gesture(browser.identifier(), Instant::now());
         }
     }
 

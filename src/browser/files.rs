@@ -105,12 +105,12 @@ impl Callbacks {
             && !self.closed.load(Ordering::Acquire)
     }
 
-    pub(super) fn file_gesture(&self, browser: i32) {
+    pub(super) fn file_gesture(&self, browser: i32, at: Instant) {
         if self.visible_file_owner()
             && let Some(mut state) = self.file_state()
         {
             state.gesture = Activation {
-                origin: Some((browser, Instant::now())),
+                origin: Some((browser, at)),
                 upload: true,
             };
         }
@@ -149,7 +149,7 @@ impl Callbacks {
         self.cancel_download();
     }
 
-    fn offer(&self, browser: i32, request: Request) {
+    fn offer(&self, browser: i32, request: Request, now: Instant) {
         if !self.visible_file_owner() {
             return;
         }
@@ -159,7 +159,7 @@ impl Callbacks {
         let upload = matches!(request, Request::Upload { .. });
         if state.prompt.is_some()
             || state.download.is_some()
-            || !state.gesture.take(browser, Instant::now(), upload)
+            || !state.gesture.take(browser, now, upload)
         {
             return;
         }
@@ -347,7 +347,7 @@ wrap_dialog_handler! {
             self.shared.offer(browser.identifier(), Request::Upload {
                 callback: Some(callback.clone()),
                 multiple: mode == FileDialogMode::OPEN_MULTIPLE,
-            });
+            }, Instant::now());
             1
         }
     }
@@ -373,7 +373,7 @@ wrap_download_handler! {
                 let name = suggested_name(&name.map(ToString::to_string).unwrap_or_default());
                 self.shared.offer(browser.identifier(), Request::Download {
                     id: item.id(), name, callback: callback.clone(),
-                });
+                }, Instant::now());
             }
             1
         }
@@ -489,13 +489,15 @@ mod tests {
     use super::*;
 
     fn grant(shared: &Callbacks) {
-        shared.file_gesture(7);
+        let at = Instant::now();
+        shared.file_gesture(7, at);
         shared.offer(
             7,
             Request::Upload {
                 callback: None,
                 multiple: true,
             },
+            at,
         );
     }
 
