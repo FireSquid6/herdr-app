@@ -193,9 +193,12 @@ Don't treat loopback results as evidence for a WAN, software/VA-API encoding,
 hardware GPUI presentation, high-DPI/4K workloads, or hours-long soak. `#23`
 adds no accelerated code or production claim.
 
-### Raw receipts
+### Measurement receipts
 
-Scratch artifact: `/var/tmp/herdr-t72/perf/.perf-run/browser-perf-raw.tar.gz`
+The numeric summaries are checked in for [local](browser-perf/local-summary.json),
+[paired](browser-perf/paired-summary.json), and [SSH](browser-perf/ssh-summary.json).
+The raw logs and screenshots are retained separately on the test machine in
+`browser-perf-raw.tar.gz`
 (SHA-256 `f00f4599979772e4d0000ef6112510b771baf2acba64c5ebc0cbb244fc3c8074`).
 Contains original logs and `/proc` samples, screenshots reviewed in ADM,
 summary JSON, warm build log, cleanup receipt and loopback test-relay builder.

@@ -1,0 +1,414 @@
+{
+  "idle": {
+    "processes": {
+      "destination": {
+        "cpu_cores_lower_bound": 0.0,
+        "last_processes": 3,
+        "pss_kib": {
+          "count": 4,
+          "max": 19649,
+          "p50": 19649.0,
+          "p95": 19649
+        }
+      },
+      "sshd": {
+        "cpu_cores_lower_bound": 0.0,
+        "last_processes": 5,
+        "pss_kib": {
+          "count": 4,
+          "max": 9363,
+          "p50": 9363.0,
+          "p95": 9363
+        }
+      },
+      "viewer": {
+        "cpu_cores_lower_bound": 0.027,
+        "last_processes": 11,
+        "pss_kib": {
+          "count": 4,
+          "max": 514749,
+          "p50": 514749.0,
+          "p95": 514749
+        }
+      },
+      "viewer_core": {
+        "cpu_cores_lower_bound": 0.0,
+        "last_processes": 5,
+        "pss_kib": {
+          "count": 4,
+          "max": 19506,
+          "p50": 19506.0,
+          "p95": 19506
+        }
+      }
+    },
+    "seconds": 3.001285304,
+    "viewer": {
+      "elapsed_us": {},
+      "first_gpui_paint_gap_us": null,
+      "totals": {}
+    },
+    "worker": {
+      "elapsed_us": {},
+      "first_gpui_paint_gap_us": null,
+      "totals": {}
+    }
+  },
+  "one_visible": {
+    "processes": {
+      "destination": {
+        "cpu_cores_lower_bound": 0.155,
+        "last_processes": 14,
+        "pss_kib": {
+          "count": 59,
+          "max": 442177,
+          "p50": 391774,
+          "p95": 440746
+        }
+      },
+      "sshd": {
+        "cpu_cores_lower_bound": 0.005,
+        "last_processes": 5,
+        "pss_kib": {
+          "count": 59,
+          "max": 9485,
+          "p50": 9362,
+          "p95": 9485
+        }
+      },
+      "viewer": {
+        "cpu_cores_lower_bound": 0.658,
+        "last_processes": 12,
+        "pss_kib": {
+          "count": 59,
+          "max": 681597,
+          "p50": 602229,
+          "p95": 681566
+        }
+      },
+      "viewer_core": {
+        "cpu_cores_lower_bound": 0.017,
+        "last_processes": 5,
+        "pss_kib": {
+          "count": 59,
+          "max": 19466,
+          "p50": 19456,
+          "p95": 19464
+        }
+      }
+    },
+    "seconds": 60.013664952,
+    "viewer": {
+      "elapsed_us": {
+        "decode": {
+          "count": 1792,
+          "max": 7196,
+          "p50": 2694.0,
+          "p95": 3236
+        },
+        "exchange_frame": {
+          "count": 1792,
+          "max": 296088,
+          "p50": 3457.0,
+          "p95": 4763
+        },
+        "exchange_no_frame": {
+          "count": 1905,
+          "max": 10921,
+          "p50": 606,
+          "p95": 811
+        },
+        "gpui_paint": {
+          "count": 1792,
+          "max": 996,
+          "p50": 184.5,
+          "p95": 465
+        },
+        "install": {
+          "count": 1792,
+          "max": 301,
+          "p50": 10.0,
+          "p95": 13
+        }
+      },
+      "first_gpui_paint_gap_us": {
+        "count": 1791,
+        "max": 322849,
+        "p50": 32187,
+        "p95": 48205
+      },
+      "totals": {
+        "decode_bytes": 3806638080,
+        "exchange_frame_base64_bytes": 6182096,
+        "exchange_no_frame_base64_bytes": 0
+      }
+    },
+    "worker": {
+      "elapsed_us": {
+        "copy": {
+          "count": 1793,
+          "max": 2018,
+          "p50": 193,
+          "p95": 449
+        },
+        "encode": {
+          "count": 1792,
+          "max": 8984,
+          "p50": 2430.5,
+          "p95": 3455
+        }
+      },
+      "first_gpui_paint_gap_us": null,
+      "totals": {
+        "copy_bytes": 3808762320,
+        "copy_replaced": 1,
+        "encode_base64_bytes": 6182096
+      }
+    }
+  },
+  "one_visible_many_loaded": {
+    "processes": {
+      "destination": {
+        "cpu_cores_lower_bound": 0.634,
+        "last_processes": 80,
+        "pss_kib": {
+          "count": 23,
+          "max": 2165803,
+          "p50": 2155098,
+          "p95": 2164606
+        }
+      },
+      "sshd": {
+        "cpu_cores_lower_bound": 0.007,
+        "last_processes": 5,
+        "pss_kib": {
+          "count": 23,
+          "max": 9441,
+          "p50": 9405,
+          "p95": 9441
+        }
+      },
+      "viewer": {
+        "cpu_cores_lower_bound": 0.708,
+        "last_processes": 18,
+        "pss_kib": {
+          "count": 23,
+          "max": 1242398,
+          "p50": 1237016,
+          "p95": 1237499
+        }
+      },
+      "viewer_core": {
+        "cpu_cores_lower_bound": 0.02,
+        "last_processes": 5,
+        "pss_kib": {
+          "count": 23,
+          "max": 19369,
+          "p50": 19300,
+          "p95": 19369
+        }
+      }
+    },
+    "seconds": 24.033115583,
+    "viewer": {
+      "elapsed_us": {
+        "decode": {
+          "count": 720,
+          "max": 7500,
+          "p50": 2925.0,
+          "p95": 3457
+        },
+        "exchange_frame": {
+          "count": 720,
+          "max": 21044,
+          "p50": 4353.0,
+          "p95": 6744
+        },
+        "exchange_no_frame": {
+          "count": 759,
+          "max": 10898,
+          "p50": 707,
+          "p95": 893
+        },
+        "gpui_paint": {
+          "count": 720,
+          "max": 2227,
+          "p50": 254.5,
+          "p95": 522
+        },
+        "install": {
+          "count": 720,
+          "max": 54,
+          "p50": 11.0,
+          "p95": 15
+        }
+      },
+      "first_gpui_paint_gap_us": {
+        "count": 719,
+        "max": 64567,
+        "p50": 32287,
+        "p95": 48337
+      },
+      "totals": {
+        "decode_bytes": 1529452800,
+        "exchange_frame_base64_bytes": 2486292,
+        "exchange_no_frame_base64_bytes": 0
+      }
+    },
+    "worker": {
+      "elapsed_us": {
+        "copy": {
+          "count": 3916,
+          "max": 4979,
+          "p50": 378.0,
+          "p95": 545
+        },
+        "encode": {
+          "count": 718,
+          "max": 10260,
+          "p50": 3249.0,
+          "p95": 3930
+        }
+      },
+      "first_gpui_paint_gap_us": null,
+      "totals": {
+        "copy_bytes": 8318523840,
+        "copy_replaced": 3201,
+        "encode_base64_bytes": 2479676,
+        "malformed_records": 23
+      }
+    }
+  },
+  "operation_ms": {
+    "browser_input": {
+      "count": 1,
+      "max": 190.159915,
+      "p50": 190.159915,
+      "p95": 190.159915
+    },
+    "tab_open": {
+      "count": 6,
+      "max": 631.740416,
+      "p50": 565.756963,
+      "p95": 631.740416
+    },
+    "tab_select": {
+      "count": 1,
+      "max": 47.62674,
+      "p50": 47.62674,
+      "p95": 47.62674
+    }
+  },
+  "two_visible": {
+    "processes": {
+      "destination": {
+        "cpu_cores_lower_bound": 0.46,
+        "last_processes": 91,
+        "pss_kib": {
+          "count": 12,
+          "max": 2457857,
+          "p50": 2430300.0,
+          "p95": 2457857
+        }
+      },
+      "sshd": {
+        "cpu_cores_lower_bound": 0.012,
+        "last_processes": 5,
+        "pss_kib": {
+          "count": 12,
+          "max": 9375,
+          "p50": 9375.0,
+          "p95": 9375
+        }
+      },
+      "viewer": {
+        "cpu_cores_lower_bound": 1.357,
+        "last_processes": 19,
+        "pss_kib": {
+          "count": 12,
+          "max": 1328386,
+          "p50": 1327707.0,
+          "p95": 1328386
+        }
+      },
+      "viewer_core": {
+        "cpu_cores_lower_bound": 0.032,
+        "last_processes": 5,
+        "pss_kib": {
+          "count": 12,
+          "max": 19319,
+          "p50": 19300.0,
+          "p95": 19319
+        }
+      }
+    },
+    "seconds": 12.001702427,
+    "viewer": {
+      "elapsed_us": {
+        "decode": {
+          "count": 720,
+          "max": 6834,
+          "p50": 1553.5,
+          "p95": 1985
+        },
+        "exchange_frame": {
+          "count": 721,
+          "max": 17122,
+          "p50": 2697,
+          "p95": 5268
+        },
+        "exchange_no_frame": {
+          "count": 710,
+          "max": 10901,
+          "p50": 727.0,
+          "p95": 891
+        },
+        "gpui_paint": {
+          "count": 720,
+          "max": 300,
+          "p50": 210.0,
+          "p95": 253
+        },
+        "install": {
+          "count": 721,
+          "max": 85,
+          "p50": 9,
+          "p95": 14
+        }
+      },
+      "first_gpui_paint_gap_us": {
+        "count": 719,
+        "max": 37635,
+        "p50": 17051,
+        "p95": 23376
+      },
+      "totals": {
+        "decode_bytes": 735805440,
+        "exchange_frame_base64_bytes": 2442992,
+        "exchange_no_frame_base64_bytes": 0
+      }
+    },
+    "worker": {
+      "elapsed_us": {
+        "copy": {
+          "count": 1079,
+          "max": 571,
+          "p50": 219,
+          "p95": 489
+        },
+        "encode": {
+          "count": 721,
+          "max": 6368,
+          "p50": 1755,
+          "p95": 2069
+        }
+      },
+      "first_gpui_paint_gap_us": null,
+      "totals": {
+        "copy_bytes": 1498407600,
+        "copy_replaced": 359,
+        "encode_base64_bytes": 2442992
+      }
+    }
+  }
+}
