@@ -313,7 +313,7 @@ impl Callbacks {
         }
         let download = state.download.take().unwrap();
         drop(state);
-        let message = if download.canceled || item.is_canceled() == 1 {
+        let message = if download.canceled {
             "Download canceled."
         } else if item.is_complete() == 1
             && !self.closing.load(Ordering::Acquire)
