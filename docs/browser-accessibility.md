@@ -57,5 +57,5 @@ example `adm accessibility snapshot SESSION`). Open the fixture in a local pane:
 
 Deterministic Rust tests exercise projection, action eligibility, replacement
 identity and stale/oversized replies without launching Chromium. Run with
-`cargo test --locked --features browser --bin herdr-app browser::accessibility`
+`cargo test --locked --features browser browser::accessibility`
 inside the workspace Nix shell.

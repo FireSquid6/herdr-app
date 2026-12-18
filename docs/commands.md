@@ -17,6 +17,40 @@ Actions use the current selection unless you give an explicit target.
 Some actions close terminals; read their descriptions before running them.
 Mods can add their own actions, which are not listed here.
 
+## `desktop.new`
+
+Open a private ADM desktop in a tab (default) or split (right or down).
+
+| Argument | Required |
+|---|---|
+| `place` | no |
+| `space` | no |
+| `pane` | no |
+| `width` | no |
+| `height` | no |
+
+## `desktop.attach`
+
+Observe a running local session selected by exact ID from adm list; never owns it.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+| `place` | no |
+| `space` | no |
+| `pane` | no |
+
+## `desktop.recover`
+
+Place a previously owned Desktop that is missing from your layout; never opens a new session.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+| `place` | no |
+| `space` | no |
+| `pane` | no |
+
 ## `browser.clear_data`
 
 Ask before clearing the local workspace browser profile (selected workspace by default; Herdr UI only).
@@ -69,6 +103,14 @@ Close a browser tab (selected by default); the last closes its pane.
 | `pane` | no |
 | `tab` | no |
 
+## `browser.tab.reopen`
+
+Reopen Closed Tab: open the most recently closed URL in this local workspace browser.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
 ## `browser.tab.move`
 
 Move a browser tab to a zero-based index within its pane.
@@ -78,6 +120,16 @@ Move a browser tab to a zero-based index within its pane.
 | `pane` | no |
 | `tab` | yes |
 | `index` | yes |
+
+## `browser.tab.move_to_pane`
+
+Move Tab to Browser Pane: transfer the selected or named live local tab without reloading.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `tab` | no |
+| `target` | yes |
 
 ## `browser.new`
 
