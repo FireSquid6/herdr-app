@@ -553,6 +553,7 @@ mod tab_visibility_tests {
     use super::*;
     #[test]
     fn local_input_only_arms_drag_for_human_capture_and_rejects_file_data() {
+        let _ = cef::api_hash(cef::sys::CEF_API_VERSION_LAST, 0);
         let shared = Arc::new(Callbacks::default());
         let handler = Pixels::new(shared.clone());
         let mut text = drag_data_create().unwrap();
