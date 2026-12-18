@@ -33,9 +33,10 @@ fn local_access(workspace: &str, core: &str, confirmed: bool) -> io::Result<Acce
     if marker.is_symlink() || path.is_symlink() {
         return Err(io::Error::other("Invalid browser profile link"));
     }
-    let existing = match fs::create_dir(&path) {
+    let active = crate::browser::active_profile_path(&file("browser-profiles"), workspace)?;
+    let existing = match fs::create_dir(&active) {
         Ok(()) => false,
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => true,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && active.is_dir() => true,
         Err(e) => return Err(e),
     };
     if existing && !confirmed {
@@ -79,7 +80,7 @@ impl AppWindow {
     }
 
     pub(super) fn local_browser_allowed(&mut self, workspace: &str) -> bool {
-        if self.require_document(None).is_err() || self.remote_profile(workspace) {
+        if self.require_document(None).is_err() || self.remote_profile(workspace) || crate::browser::profile_clearing(workspace) {
             return false;
         }
         if let Some(current) = self.browser_profiles.get(workspace)
@@ -145,6 +146,9 @@ impl AppWindow {
             .text_color(c("foreground"));
         if self.require_document(None).is_err() {
             return Some(panel.child("Waiting for the local machine layout.").into_any_element());
+        }
+        if crate::browser::profile_clearing(&space.id) {
+            return Some(panel.child("Clearing workspace browser data…").into_any_element());
         }
         let prompt = self.browser_profiles.get(&space.id)?;
         let button = |label: &'static str, reuse| {

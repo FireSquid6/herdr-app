@@ -15,6 +15,16 @@ pub(super) struct BrowserSlot {
     _events: Subscription,
 }
 
+#[cfg(all(feature = "browser", target_os = "linux"))]
+pub(super) struct ClearConfirmation {
+    pub(super) overlay: String,
+    workspace: String,
+    name: String,
+    core: Arc<Core>,
+    version: u64,
+    profile: crate::browser::ClearProfile,
+}
+
 // Model lookups take the first match. Browser slots and tab_mut must agree on
 // one owner even when a local id looks like a machine-qualified remote id.
 fn pane_owner<'a>(model: &'a Model, pane: &str) -> Result<(&'a crate::model::Space, &'a Tab), &'static str> {
@@ -171,6 +181,103 @@ impl AppWindow {
                 }
             }
         }
+    }
+
+    pub(super) fn clear_browser_data(&mut self, args: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        #[cfg(not(all(feature = "browser", target_os = "linux")))]
+        {
+            let _ = (args, person, window, cx);
+            Err("Browser unavailable: profile clearing requires the Linux browser build".into())
+        }
+        #[cfg(all(feature = "browser", target_os = "linux"))]
+        {
+            if !person { return Err("Clear browser data from the workspace menu or a Herdr key binding".into()); }
+            if let Some(token) = args.get("confirmation").filter(|value| !value.is_null()) {
+                let pending = self.browser_clear_confirmation.as_ref().filter(|pending| {
+                    token.as_str() == Some(pending.overlay.as_str())
+                        && self.overlays.iter().any(|overlay| overlay.id == pending.overlay)
+                }).ok_or("The browser data confirmation is no longer open")?;
+                if args.get("space").is_some_and(|value| !value.is_null()) {
+                    return Err("A browser data confirmation cannot change its workspace".into());
+                }
+                self.local_clear_target(&pending.workspace)?;
+                let pending = self.browser_clear_confirmation.take().unwrap();
+                self.close_overlay(&pending.overlay, window, cx);
+                return self.start_browser_clear(pending, window, cx);
+            }
+            let id = Self::owned(args, "space").or_else(|| self.model.active.clone()).ok_or("No workspace selected")?;
+            let space = self.local_clear_target(&id)?;
+            if self.browser_clear_confirmation.is_some() || crate::browser::profile_clearing(&id) {
+                return Err("A confirmation or browser data clear is already in progress".into());
+            }
+            let core = self.core.clone();
+            let version = self.documents[""].version;
+            let profile = crate::browser::ClearProfile::prepare(
+                &file("browser-profiles"), &id, browser_profiles::core_id(&core),
+            ).map_err(|error| format!("Cannot clear this local workspace profile: {error}"))?;
+            let detail = format!(
+                "This permanently deletes cookies, site storage and cache for {space}. You will be signed out. \
+                 Its browser tabs reopen at their saved URLs; other workspaces and temporary profiles are not cleared."
+            );
+            let overlay = mods::new_overlay_id();
+            let spec = json!({"mod":"confirm", "kind":"dialog", "width":400, "height":245,
+                "props":{"title":"Clear workspace browser data?", "detail":detail,
+                    "confirm_label":"Clear browser data", "command_closes":true,
+                    "command":{"name":"browser.clear_data", "args":{"confirmation":overlay}}}});
+            self.browser_clear_confirmation = Some(ClearConfirmation {
+                overlay: overlay.clone(), workspace: id, name: space, core, version, profile,
+            });
+            self.open_overlay(overlay, spec, window, cx);
+            Ok(json!({"asked":"confirmation"}))
+        }
+    }
+
+    #[cfg(all(feature = "browser", target_os = "linux"))]
+    fn start_browser_clear(&mut self, pending: ClearConfirmation, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let ClearConfirmation { workspace: id, name: space, core, version, profile, .. } = pending;
+        if !Arc::ptr_eq(&self.core, &core) || self.documents[""].version != version {
+            return Err("The local layout changed; reopen the confirmation".into());
+        }
+        let draining = profile.start().map_err(|error| error.to_string())?;
+        let panes = self.browsers.iter().filter(|(_, slot)| {
+            slot.workspace == id && slot.machine.is_none() && !slot.ephemeral
+        }).map(|(pane, _)| pane.clone()).collect();
+        self.close_browsers(panes, window, cx);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let started = Instant::now();
+            let result = loop {
+                if draining.release_context() {
+                    break draining.clear_disk(&executor).await.map_err(|error| error.to_string());
+                }
+                if started.elapsed() >= Duration::from_secs(20) {
+                    break Err("Browser pages did not finish closing; no files were cleared".into());
+                }
+                executor.timer(Duration::from_millis(10)).await;
+            };
+            drop(draining);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.browser_profiles.remove(&id);
+                match result {
+                    Ok(()) => this.layout_notice("Browser data cleared", &space, window, cx),
+                    Err(error) => this.command_error("Clear browser data", &error, window, cx),
+                }
+                cx.notify();
+            });
+        }).detach();
+        Ok(json!({"pending":true}))
+    }
+
+    #[cfg(all(feature = "browser", target_os = "linux"))]
+    fn local_clear_target(&self, id: &str) -> Result<String, String> {
+        self.require_document(None)?;
+        let mut spaces = self.model.spaces.iter().filter(|space| space.id == id);
+        let space = spaces.next().ok_or("No such workspace")?;
+        if spaces.next().is_some() || space.machine.is_some() {
+            return Err("Only an unambiguous local workspace browser profile can be cleared".into());
+        }
+        Ok(self.model.space_name(space, &home()))
     }
 
     /// Reconcile ownership even for hidden pages; instantiate only visible panes.
@@ -409,6 +516,8 @@ impl AppWindow {
         self.require_document(machine.as_deref())?;
         #[cfg(all(feature = "browser", target_os = "linux"))]
         let workspace = space.id.clone();
+        #[cfg(all(feature = "browser", target_os = "linux"))]
+        Self::require_browser_not_clearing(space, owner_tab, &pane)?;
         let tab = owner_tab.id.clone();
         // Only this exact browser-only final workspace may skip the terminal
         // confirmation. Never authorize closing a space containing any terminal.
@@ -553,6 +662,7 @@ impl AppWindow {
         }
         if space.machine.is_some() { return Err("Moving remote browser tabs is not supported".into()); }
         self.require_document(None)?;
+        Self::require_browser_not_clearing(space, source_tab, pane)?;
         let source_node = source_tab.root.find(&pane).ok_or("no source browser pane")?;
         let target_node = target_tab.root.visible_blocks().into_iter().find(|node| node.id == target)
             .ok_or("Browser tab target is hidden")?;
@@ -620,6 +730,16 @@ impl AppWindow {
         Ok(json!({"pane":destination,"tab":id}))
     }
 
+    #[cfg(all(feature = "browser", target_os = "linux"))]
+    fn require_browser_not_clearing(space: &crate::model::Space, tab: &Tab, pane: &str) -> Result<(), String> {
+        if space.machine.is_none() && crate::browser::profile_clearing(&space.id)
+            && matches!(tab.root.find(pane).and_then(Node::content), Some(Content::Browser { tabs, .. }) if !tabs.ephemeral)
+        {
+            return Err("Workspace browser data is being cleared".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn browser_command(&mut self, name: &str, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         if name.starts_with("browser.tab.") && name != "browser.tab.move_to_pane" {
             return self.browser_tab_command(name, args, window, cx);
@@ -658,6 +778,9 @@ impl AppWindow {
                     None | Some("workspace") => {}
                     _ => return Err("Expected ephemeral or workspace profile".into()),
                 }
+                if machine.is_none() && !tabs.ephemeral && crate::browser::profile_clearing(&space) {
+                    return Err("Workspace browser data is being cleared".into());
+                }
                 let node = Node::block(pane.clone(), Content::Browser { url, tabs });
                 if place == "tab" {
                     let tab = self.model.fresh_id_on("tb", machine.as_deref());
@@ -674,6 +797,7 @@ impl AppWindow {
                 return Err("Clipboard/menu owner is no longer the focused pane".into());
             }
             let (space, owner_tab) = pane_owner(&self.model, &pane)?;
+            Self::require_browser_not_clearing(space, owner_tab, &pane)?;
             if space.machine.is_some() { self.require_browser_route(space.machine.as_deref())?; }
             // sync() alone does not render. Queued select/new + page actions
             // must never reach the formerly selected native browser/frame.

@@ -24,6 +24,7 @@ pub struct LoadStatus {
 pub struct Callbacks {
     pub skip_favicons: bool,
     pub popup_workspace: Option<String>,
+    pub(super) profile: std::sync::OnceLock<std::path::PathBuf>,
     pub popup_opener: Option<i32>,
     pub mailbox: Mailbox,
     pub geometry: Mutex<Geometry>,
@@ -99,11 +100,14 @@ wrap_life_span_handler! {
                 (browser, frame, info, client, settings, &self.shared.popup_workspace) else { return 1 };
             let url = url.map(|url| url.to_string()).filter(|url| !url.is_empty())
                 .unwrap_or_else(|| "about:blank".into());
+            let Some(profile) = self.shared.profile.get() else { return 1 };
             if !popup::enqueue(&self.shared, browser, frame, &url, disposition, gesture, popup::Page::Creating(id)) {
                 return 1;
             }
             let opener = browser.identifier();
             let shared = Callbacks::page(Some(workspace.clone()), true, Some(opener));
+            // A popup drains with its opener’s exact context, not every pane in the workspace.
+            shared.profile.get_or_init(|| profile.clone());
             *info = WindowInfo::default().set_as_windowless(0);
             *settings = page_settings();
             // Keep Chromium's opener/noopener decision and inherited RequestContext.

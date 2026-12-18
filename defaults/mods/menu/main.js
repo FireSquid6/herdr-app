@@ -77,6 +77,8 @@ function items(p, git, direction) {
         ["Rename", "space.rename", { id: tg.id }],
         ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
         ...(git === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
+        ...(spaces().some((s) => s.id === tg.id && !s.machine)
+          ? [["Clear workspace browser data…", "browser.clear_data", { space: tg.id }]] : []),
         ["Close", "space.close", { id: tg.id }],
       ];
     default:

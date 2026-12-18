@@ -546,6 +546,8 @@ pub struct AppWindow {
     #[cfg(all(feature = "browser", target_os = "linux"))]
     browser_profiles: HashMap<String, Rc<browser_profiles::Access>>,
     #[cfg(all(feature = "browser", target_os = "linux"))]
+    browser_clear_confirmation: Option<browser_panes::ClearConfirmation>,
+    #[cfg(all(feature = "browser", target_os = "linux"))]
     browser_keys: browser_panes::BrowserKeys,
     #[cfg(all(feature = "browser", target_os = "linux"))]
     _browser_keys: Option<Subscription>,
@@ -703,6 +705,8 @@ impl AppWindow {
             browser_tab_hitboxes: Default::default(),
             #[cfg(all(feature = "browser", target_os = "linux"))]
             browser_profiles: HashMap::new(),
+            #[cfg(all(feature = "browser", target_os = "linux"))]
+            browser_clear_confirmation: None,
             #[cfg(all(feature = "browser", target_os = "linux"))]
             browser_keys: Default::default(),
             #[cfg(all(feature = "browser", target_os = "linux"))]
@@ -3875,6 +3879,10 @@ impl AppWindow {
                 self.answer(result);
             }
             // ---- browser panes (commands remain discoverable without the feature)
+            "browser.clear_data" => {
+                let result = self.clear_browser_data(a, person, window, cx);
+                self.answer(result);
+            }
             "browser.tab.next" | "browser.tab.prev" | "browser.tab.reopen" | "browser.tab.move_to_pane" |
             "browser.tab.new" | "browser.tab.select" | "browser.tab.close" | "browser.tab.move" | "browser.new" | "browser.navigate" | "browser.back" | "browser.forward" | "browser.reload" | "browser.stop" | "browser.focus_address" | "browser.copy" | "browser.cut" | "browser.paste" | "browser.address_context" | "browser.context_action" => {
                 let result = self.browser_command(name, a, window, cx);
@@ -4785,6 +4793,10 @@ impl AppWindow {
     }
 
     fn remove_overlay(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(all(feature = "browser", target_os = "linux"))]
+        if self.browser_clear_confirmation.as_ref().is_some_and(|pending| pending.overlay == id) {
+            self.browser_clear_confirmation = None;
+        }
         if let Some(i) = self.overlays.iter().position(|o| o.id == id) {
             let o = self.overlays.remove(i);
             if self.win_drag.as_ref().is_some_and(|d| d.id == o.id) {

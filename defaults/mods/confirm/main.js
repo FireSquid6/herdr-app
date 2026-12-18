@@ -1,5 +1,5 @@
 // Asks before something destructive, e.g. "Close space?". Opened as a
-// dialog with props { title, detail, command: { name, args } }.
+// dialog with props { title, detail, command: { name, args }, confirm_label?, command_closes? }.
 // Enter confirms (runs the command), Esc cancels.
 
 import { View, div } from "gpui-kit";
@@ -14,7 +14,7 @@ export default class Confirm extends View {
 
   yes() {
     const p = props();
-    closeOverlay(p.overlay);
+    if (!p.command_closes) closeOverlay(p.overlay);
     run(p.command.name, p.command.args ?? {});
   }
 
@@ -47,7 +47,7 @@ export default class Confirm extends View {
           .gap(8)
           .text_size(12)
           .child(button("no", "Cancel", t.raised, t.foreground, () => closeOverlay(props().overlay)))
-          .child(button("yes", "Confirm", t.solid, t.solid_foreground, () => this.yes())),
+          .child(button("yes", p.confirm_label ?? "Confirm", t.solid, t.solid_foreground, () => this.yes())),
       );
   }
 }

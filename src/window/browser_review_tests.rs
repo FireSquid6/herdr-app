@@ -609,6 +609,52 @@ fn browser_profile_transition(cx: &mut TestAppContext) {
 
 #[cfg(all(feature = "browser", target_os = "linux"))]
 #[test]
+fn browser_profile_reset_confirmation_guards() {
+    in_own_process("browser_profile_reset_confirmation");
+}
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[gpui::test]
+fn browser_profile_reset_confirmation(cx: &mut TestAppContext) {
+    if !running_alone("browser_profile_reset_confirmation") { return; }
+    let (view, cx) = review_browser_window(cx);
+    let path = crate::browser::profile_path(&crate::mods::app_dir().join("browser-profiles"), "s");
+    view.update_in(cx, |this, window, cx| {
+        this.core = browser_test_core("local");
+        this.documents.entry(String::new()).or_default().available = true;
+        let ask = |this: &mut super::AppWindow, person, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>| {
+            this.run_as("browser.clear_data", json!({"space":"s"}), person, window, cx)
+        };
+        assert!(ask(this, true, window, cx)["error"].as_str().unwrap().contains("local workspace"));
+        this.model.space_mut("s").unwrap().machine = None;
+        this.prepare_browsers(window, cx);
+        std::fs::write(path.join("Cookies"), "keep").unwrap();
+        assert!(ask(this, false, window, cx)["error"].is_string());
+        assert!(this.run_as("browser.clear_data", json!({"space":"s", "confirmed":true}), true, window, cx)["error"].is_string());
+        assert_eq!(ask(this, true, window, cx)["asked"], "confirmation");
+        let token = this.browser_clear_confirmation.as_ref().unwrap().overlay.clone();
+        let slot = &this.overlays.iter().find(|overlay| overlay.id == token).unwrap().slot;
+        let warning = this.copies[slot].inst.props["detail"].as_str().unwrap();
+        for consequence in ["cookies", "site storage", "cache", "signed out"] {
+            assert!(warning.contains(consequence), "missing warning about {consequence}");
+        }
+        let confirmation = json!({"confirmation":token});
+        assert!(this.run_as("browser.clear_data", confirmation.clone(), false, window, cx)["error"].is_string());
+        this.close_overlay(&token, window, cx);
+        assert!(this.run_as("browser.clear_data", confirmation, true, window, cx)["error"].is_string());
+        assert_eq!(std::fs::read_to_string(path.join("Cookies")).unwrap(), "keep");
+
+        assert_eq!(ask(this, true, window, cx)["asked"], "confirmation");
+        let token = this.browser_clear_confirmation.as_ref().unwrap().overlay.clone();
+        this.documents.get_mut("").unwrap().version += 1;
+        let rejected = this.run_as("browser.clear_data", json!({"confirmation":token}), true, window, cx);
+        assert!(rejected["error"].as_str().unwrap().contains("layout changed"));
+        assert_eq!(std::fs::read_to_string(path.join("Cookies")).unwrap(), "keep");
+    });
+}
+
+#[cfg(all(feature = "browser", target_os = "linux"))]
+#[test]
 fn browser_machine_guard_document_changes() {
     in_own_process("browser_profile_documents");
 }

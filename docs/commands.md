@@ -17,6 +17,15 @@ Actions use the current selection unless you give an explicit target.
 Some actions close terminals; read their descriptions before running them.
 Mods can add their own actions, which are not listed here.
 
+## `browser.clear_data`
+
+Ask before clearing the local workspace browser profile (selected workspace by default; Herdr UI only).
+
+| Argument | Required |
+|---|---|
+| `space` | no |
+| `confirmation` | no |
+
 ## `browser.tab.new`
 
 Create and select a browser tab; defaults to the configured homepage.

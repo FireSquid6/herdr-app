@@ -32,6 +32,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("desktop.attach", &[req("id"), opt("place"), opt("space"), opt("pane")], "Observe a running local session selected by exact ID from adm list; never owns it."),
     cmd("desktop.recover", &[req("id"), opt("place"), opt("space"), opt("pane")], "Place a previously owned Desktop that is missing from your layout; never opens a new session."),
     // Browser commands stay discoverable on builds without the optional runtime.
+    cmd("browser.clear_data", &[opt("space"), opt("confirmation")], "Ask before clearing the local workspace browser profile (selected workspace by default; Herdr UI only)."),
     cmd("browser.tab.new", &[opt("pane"), opt("url")], "Create and select a browser tab; defaults to the configured homepage."),
     cmd("browser.tab.select", &[opt("pane"), req("tab")], "Select a browser tab without recreating its page."),
     cmd("browser.tab.next", &[opt("pane")], "Select the next browser tab in strip order, wrapping to the first."),

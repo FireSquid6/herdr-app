@@ -101,6 +101,17 @@ test("remote browser split targets the source rather than the active local space
   }
 });
 
+test("profile clear menu targets the clicked local workspace, never a worker", () => {
+  properties = { tab: "space", target: { id: "s1" }, overlay: "popup" };
+  spaceList.push({ id: "focused", active: true, machine: null });
+  click(menu(), "Clear workspace browser data");
+  expect(events.at(-1)).toEqual(["run", "browser.clear_data", { space: "s1" }]);
+  for (const machine of ["paired-fixture", "ssh-fixture"]) {
+    spaceList[0].machine = machine;
+    expect(row(menu().render(cx), "Clear workspace browser data")).toBeUndefined();
+  }
+});
+
 test("default build does not hide terminal split behind browser availability", () => {
   // No capability API is required: browser.new is discoverable in all builds,
   // and the host reports its unavailable error through the normal command toast.

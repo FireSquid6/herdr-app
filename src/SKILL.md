@@ -200,7 +200,13 @@ live; removing or retargeting a pane discards its session. Profiles are keyed by
 full space ID. Changed machine or unknown profile ownership requires in-pane
 approval before reuse (including localhost cookies); Cancel leaves data intact
 and pages blocked. Commands cannot approve reuse. Cross-space moves are
-blocked. In paired Herdr Network spaces, the remote core starts a sandboxed
+blocked. **Clear workspace browser data…** in a local workspace's context menu
+opens a Herdr confirmation. `browser.clear_data {space?}` may be bound in Herdr,
+not scripted through `do` or `hc browser`. It closes persistent local pages and
+clears cookies/site storage/cache while keeping pane layout, tab order/selection
+and saved URLs. Agent grants do not carry over. It leaves ephemeral profiles,
+other workspaces, legacy Chrome data and all remote workers alone.
+In paired Herdr Network spaces, the remote core starts a sandboxed
 CEF worker per page. The app displays H.264 frames; networking and listener
 discovery run on that machine. Remote sessions have temporary profiles and
 no page clipboard or local fallback. SSH Browser uses the existing Core connection; no pairing or port forwarding is needed. Disabled/other-OS builds preserve panes

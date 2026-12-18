@@ -12,11 +12,13 @@ mod pane;
 mod policy;
 mod perf;
 mod popup;
+mod profile_reset;
 mod surface;
 pub(crate) mod worker;
 use cef::{ImplBrowser, ImplBrowserHost, ImplRequestContext};
 pub use pane::{BrowserEvent, BrowserOptions, BrowserPane};
 pub use policy::profile_path;
+pub(crate) use profile_reset::active_path as active_profile_path;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -58,13 +60,9 @@ impl Disconnect {
         }
     }
 
-    fn pump<'a>(
-        &mut self,
-        workspace: &str,
-        pages: impl IntoIterator<Item = &'a str>,
-    ) -> Option<Arc<AtomicBool>> {
+    fn pump(&mut self, has_pages: bool) -> Option<Arc<AtomicBool>> {
         match self {
-            Self::WaitingForPages if !pages.into_iter().any(|id| id == workspace) => {
+            Self::WaitingForPages if !has_pages => {
                 let done = Arc::new(AtomicBool::new(false));
                 *self = Self::ClosingPool(done.clone());
                 return Some(done);
@@ -87,6 +85,7 @@ struct State {
     ready: Arc<bridge::Callbacks>,
     contexts: HashMap<PathBuf, WorkspaceContext>,
     pages: Vec<Page>,
+    clearing: Option<String>,
     root: PathBuf,
 }
 thread_local! {
@@ -199,6 +198,7 @@ fn initialize_at(root: PathBuf) -> anyhow::Result<Runtime> {
             ready,
             contexts: HashMap::new(),
             pages: Vec::new(),
+            clearing: None,
             root,
         })
     });
@@ -288,9 +288,13 @@ fn pump_engine() -> bool {
                 .pages
                 .retain(|p| !p.shared.closed.load(Ordering::Acquire));
             // Even hidden pages can open connections until OnBeforeClose.
-            for owner in state.contexts.values_mut() {
-                let pages = state.pages.iter().map(|page| page.workspace.as_str());
-                if let Some(done) = owner.disconnect.pump(&owner.workspace, pages) {
+            for (profile, owner) in &mut state.contexts {
+                if !owner.ready.load(Ordering::Acquire) { continue; }
+                let clearing = state.clearing.as_ref() == Some(&owner.workspace);
+                let has_pages = state.pages.iter().any(|page| {
+                    if clearing { page.shared.profile.get() == Some(profile) } else { page.workspace == owner.workspace }
+                });
+                if let Some(done) = owner.disconnect.pump(has_pages) {
                     owner.context.close_all_connections(Some(&mut bridge::Disconnected::new(done)));
                 }
             }
@@ -429,6 +433,74 @@ pub fn disconnect(workspace: &str) {
     });
 }
 
+pub(crate) fn profile_clearing(workspace: &str) -> bool {
+    STATE.with_borrow(|state| state.as_ref().and_then(|s| s.clearing.as_deref()) == Some(workspace))
+}
+
+pub(crate) struct ClearProfile {
+    workspace: String,
+    key: PathBuf,
+    disk: Arc<profile_reset::ProfileReset>,
+}
+
+impl ClearProfile {
+    pub(crate) fn prepare(root: &std::path::Path, workspace: &str, core: &str) -> anyhow::Result<Self> {
+        let disk = Arc::new(profile_reset::ProfileReset::open(root, workspace, core)?);
+        let key = disk.root_path()?.join(disk.target()?);
+        Ok(Self { workspace: workspace.into(), key, disk })
+    }
+
+    pub(crate) fn start(self) -> anyhow::Result<DrainingProfile> {
+        STATE.with_borrow_mut(|state| {
+            let state = state.as_mut().ok_or_else(|| anyhow::anyhow!("Browser runtime is unavailable"))?;
+            anyhow::ensure!(state.clearing.is_none(), "A browser profile is already being cleared");
+            self.disk.verify_owner()?;
+            anyhow::ensure!(self.key.parent() == Some(self.disk.root_path()?.as_path())
+                && self.key.file_name() == self.disk.target()?.file_name()
+                && self.key.starts_with(&state.root), "The workspace browser profile changed");
+            // Obtain CEF's profile-root singleton before touching disk, even if
+            // the UI has not yet opened a page in this process.
+            state.ensure_initialized()?;
+            if let Some(owner) = state.contexts.get_mut(&self.key) {
+                owner.disconnect.request();
+            }
+            state.clearing = Some(self.workspace.clone());
+            Ok(DrainingProfile(self, std::marker::PhantomData))
+        })
+    }
+}
+
+pub(crate) struct DrainingProfile(ClearProfile, std::marker::PhantomData<std::rc::Rc<()>>);
+
+impl DrainingProfile {
+    pub(crate) fn release_context(&self) -> bool {
+        STATE.with_borrow_mut(|state| {
+            let Some(state) = state else { return false };
+            let key = &self.0.key;
+            if state.pages.iter().any(|page| page.shared.profile.get() == Some(key))
+                || state.contexts.get(key).is_some_and(|owner| !owner.disconnect.allows_page())
+            {
+                return false;
+            }
+            state.contexts.remove(key);
+            true
+        })
+    }
+
+    pub(crate) async fn clear_disk(&self, executor: &gpui::BackgroundExecutor) -> std::io::Result<()> {
+        let (disk, key) = (self.0.disk.clone(), self.0.key.clone());
+        executor.spawn(async move { disk.clear(&key) }).await
+    }
+}
+
+impl Drop for DrainingProfile {
+    fn drop(&mut self) {
+        STATE.with_borrow_mut(|state| {
+            if let Some(state) = state { state.clearing = None; }
+        });
+    }
+}
+
 pub(crate) fn web_origin(raw: &str) -> anyhow::Result<String> {
     anyhow::ensure!(raw.len() <= 8192 && !raw.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\'), "Invalid browser URL");
     let url = gpui::http_client::Url::parse(raw)?;
@@ -459,6 +531,10 @@ fn create_page(
         let state = state
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("browser runtime not initialized"))?;
+        let memory = options.tabs.ephemeral;
+        if !memory && state.clearing.as_ref() == Some(&options.workspace) {
+            return Ok(None);
+        }
         std::fs::create_dir_all(&options.profile_root)?;
         let root = options.profile_root.canonicalize()?;
         anyhow::ensure!(
@@ -472,13 +548,15 @@ fn create_page(
         if !state.ready.ready.load(Ordering::Acquire) || state.pump_count == 0 {
             return Ok(None);
         }
-        if state.contexts.values().any(|owner| {
+        if state.clearing.as_ref() != Some(&options.workspace) && state.contexts.values().any(|owner| {
             owner.workspace == options.workspace && !owner.disconnect.allows_page()
         }) {
             return Ok(None);
         }
-        let memory = options.tabs.ephemeral;
-        let path = if memory { memory_key(&options.pane) } else { policy::profile_path(&root, &options.workspace) };
+        let path = if memory { memory_key(&options.pane) } else { active_profile_path(&root, &options.workspace)? };
+        if state.contexts.get(&path).is_some_and(|owner| !owner.disconnect.allows_page()) {
+            return Ok(None);
+        }
         if !state.contexts.contains_key(&path) {
             let mut settings = cef::RequestContextSettings::default();
             if !memory {
@@ -513,6 +591,7 @@ fn create_page(
         let ui_thread = cef::currently_on(cef::ThreadId::UI);
         tracing::info!(workspace = %options.workspace, pane = %options.pane, origin = %policy::diagnostic_origin(url), ui_thread, "creating windowless CEF page with initialized workspace context");
         anyhow::ensure!(ui_thread == 1, "CEF page creation requires its initialization/UI thread");
+        anyhow::ensure!(shared.profile.get_or_init(|| path.clone()) == &path, "Page profile changed during creation");
         let browser = bridge::create(shared.clone(), url, &mut workspace.context)
             .ok_or_else(|| anyhow::anyhow!("CEF page creation failed"))?;
         tracing::info!(pane = %options.pane, "windowless CEF page created");
@@ -532,14 +611,14 @@ mod disconnect_tests {
     #[test]
     fn empty_workspace_drains_once_per_owner() {
         let mut drain = Disconnect::Idle;
-        assert!(drain.pump("a", []).is_none());
+        assert!(drain.pump(false).is_none());
         for _ in 0..2 {
             drain.request();
-            let done = drain.pump("a", []).expect("pages already removed");
+            let done = drain.pump(false).expect("pages already removed");
             assert!(!done.load(Ordering::Acquire));
             assert!(!drain.allows_page());
             done.store(true, Ordering::Release);
-            assert!(drain.pump("a", []).is_none());
+            assert!(drain.pump(false).is_none());
             assert!(drain.allows_page());
         }
     }
@@ -551,15 +630,14 @@ mod disconnect_tests {
         drain.request();
         assert!(!drain.allows_page());
         // The visible page closes first; the hidden page still owns the pool.
-        assert!(drain.pump("a", ["a", "b", "a"]).is_none());
-        assert!(drain.pump("a", ["b", "a"]).is_none());
+        assert!(drain.pump(true).is_none());
         assert!(!drain.allows_page());
-        let done = drain.pump("a", ["b"]).expect("close pool without a new owner");
+        let done = drain.pump(false).expect("close pool without a new owner");
         drain.request();
-        assert!(drain.pump("a", []).is_none());
+        assert!(drain.pump(false).is_none());
         assert!(!drain.allows_page());
         done.store(true, Ordering::Release);
-        assert!(drain.pump("a", []).is_none());
+        assert!(drain.pump(false).is_none());
         assert!(drain.allows_page());
     }
 }

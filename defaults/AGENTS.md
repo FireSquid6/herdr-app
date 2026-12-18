@@ -929,7 +929,15 @@ The main ones:
   only selected tabs of visible panes load; other tabs load when selected.
   URL-only browser panes migrate without losing URLs or surrounding layout.
   Local tabs/panes in a workspace share its profile, isolated from other workspaces.
-  Remote tabs use separate temporary profiles on the paired machine.
+  Use the local workspace's context menu → **Clear workspace browser data…**
+  (`browser.clear_data {space?}` for a Herdr key binding or trusted mod) and confirm
+  in Herdr to remove its cookies, site storage and cache and sign out. Pane/tab
+  layout, selection and saved URLs stay; live history, forms and agent attachments
+  do not. This is not a CLI or browser-agent operation. Other workspaces, legacy
+  Chrome data and temporary profiles are not cleared. Remote tabs use temporary
+  profiles on their paired or opted-in SSH machine and cannot be cleared here.
+  Clearing requires a profile approved for this local core. If cleanup is
+  interrupted after retirement, use the same menu item to finish it.
   `browser.navigate {url, pane?}` accepts an HTTP(S) address or search terms;
   `browser.back {pane?}`, `browser.forward {pane?}`, `browser.reload {pane?}`,
   `browser.stop {pane?}`, `browser.focus_address {pane?}` target the focused
