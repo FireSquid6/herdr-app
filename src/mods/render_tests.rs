@@ -2120,10 +2120,12 @@ fn browser_tab_strip_shrinks_to_minimum_before_native_scroll_overflow(cx: &mut T
         .replace("browserState, props", "measure, browserState, props")
         .replace(".id(`browser-tab-${tab.id}`)", ".id(`browser-tab-${tab.id}`).on_size_change(size => measure(tab.id, size.width))")
         .replace(".id(\"browser-tab-scroll\")", ".id(\"browser-tab-scroll\").on_size_change(size => measure('scroll', size.width))")
-        .replace("action(\"tab.new\")))", "action(\"tab.new\")).on_size_change(size => measure('new', size.width)))");
+        .replace("action(\"tab.new\")))", "action(\"tab.new\")).on_size_change(size => measure('new', size.width)))")
+        .replace(".id(\"browser-move-tab-menu\")", ".id(\"browser-move-tab-menu\").on_size_change(size => measure('menu', size.width))");
     std::fs::write(path, source).unwrap();
     let mut values = fixture(false, json!({"pane":"fixture"}), updates("current", "current"));
-    values.insert("browserState".into(), json!({"pane":"fixture","workspace":"s","url":"https://fixture.test","selected_tab":"a","tabs":[
+    values.insert("browserState".into(), json!({"pane":"fixture","workspace":"s","url":"https://fixture.test","selected_tab":"a",
+        "can_drag_tabs":true,"can_reopen_tab":true,"move_targets":[["other","Other browser pane"]],"tabs":[
         {"id":"a","url":"https://a.test","title":"A","loading":false},
         {"id":"b","url":"https://b.test","title":"B","loading":false}
     ]}));
@@ -2133,7 +2135,7 @@ fn browser_tab_strip_shrinks_to_minimum_before_native_scroll_overflow(cx: &mut T
         sizes.borrow_mut().insert(a.string(0)?.into(), from_host(a.value(1)?).as_f64().unwrap());
         Ok(HostValue::Null)
     }).declarations(format!("{DECLARATIONS}\nexport function measure(id: string, width: number): void;"));
-    let root = staged.wrapper("mods/browser-chrome", "");
+    let root = staged.wrapper("mods/browser-chrome", "this.moveTab = 'a';");
     herdr_shell::policy::set_default(Policy::new().with_host_module(module).unwrap());
     let runtime = ShellRuntime::new_isolated_with_components(crate::browser_chrome::components()).unwrap();
     let (host, cx) = cx.add_window_view(|window, cx| Host {
@@ -2146,7 +2148,7 @@ fn browser_tab_strip_shrinks_to_minimum_before_native_scroll_overflow(cx: &mut T
         // rerenders with its measured viewport. Let both layout passes settle.
         for _ in 0..5 { cx.run_until_parked(); cx.update(|window, cx| { let _ = window.draw(cx); }); }
         let sizes = measured.borrow();
-        for (id, expected) in [("a", tab_width), ("b", tab_width), ("scroll", viewport), ("new", 28.)] {
+        for (id, expected) in [("a", tab_width), ("b", tab_width), ("scroll", viewport), ("new", 28.), ("menu", 240.)] {
             let actual = *sizes.get(id).unwrap_or_else(||panic!("missing native measurement {id}: {sizes:?}"));
             assert!((actual - expected).abs() < 1., "strip {width}, {id}: expected {expected}, got {actual}; {sizes:?}");
         }

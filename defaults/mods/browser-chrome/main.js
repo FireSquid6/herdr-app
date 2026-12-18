@@ -85,16 +85,17 @@ export default class BrowserChrome extends View {
   }
   moveTabMenu(s) {
     const close = (_e, cx) => { this.moveTab = null; cx.notify(); };
-    return v_flex().id("browser-move-tab-menu").absolute().top(76).right(5).w(240).max_h(240)
-      .overflow_y_scrollbar().bg(theme().chrome).border_1().border_color(theme().border).rounded(8)
+    return v_flex().id("browser-move-tab-menu").absolute().top(76).right(5).w(240)
+      .bg(theme().chrome).border_1().border_color(theme().border).rounded(8)
       .on_mouse_down_out(close)
       .child(div().px(12).py(7).text_color(theme().muted).child("Move Tab to Browser Pane"))
-      .children(s.move_targets.map(([target, label]) => div().id(target).px(12).py(7).cursor_pointer()
-        .truncate().hover(el => el.bg(theme().hover)).on_click((e, cx) => {
-          const tab = this.moveTab;
-          close(e, cx);
-          if (tab) run("browser.tab.move_to_pane", { pane: s.pane, tab, target });
-        }).child(label)));
+      .child(v_flex().id("browser-move-tab-targets").max_h(200).overflow_y_scrollbar()
+        .children(s.move_targets.map(([target, label]) => div().id(target).px(12).py(7).cursor_pointer()
+          .truncate().hover(el => el.bg(theme().hover)).on_click((e, cx) => {
+            const tab = this.moveTab;
+            close(e, cx);
+            if (tab) run("browser.tab.move_to_pane", { pane: s.pane, tab, target });
+          }).child(label))));
   }
   render() {
     const t = theme();
@@ -131,8 +132,8 @@ export default class BrowserChrome extends View {
             .when(Boolean(tab.favicon), el => el.child(image(tab.favicon).size(14).flex_none()))
             .when(tab.loading, el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().spin(900)))
             .child(div().flex_1().min_w(0).truncate().child(tab.url === "about:blank" ? "New tab" : (tab.title || tab.url || "New tab")))
-            .when(s.can_drag_tabs === true, el => el.child(BrowserTabHandle(s.pane, tab.id)
-              .absolute().inset_0().tooltip("Drag to move; drop at a pane edge to split")))
+            .when(s.can_drag_tabs === true, el => el.tooltip("Drag to move; drop at a pane edge to split")
+              .child(BrowserTabHandle(s.pane, tab.id).absolute().inset_0()))
             .child(div().id(`browser-tab-close-${tab.id}`).relative().flex_none().cursor_pointer()
               .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.pressedTab = null; })
               .on_mouse_up("left", (_e, cx) => cx.stop_propagation())

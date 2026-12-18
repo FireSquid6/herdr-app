@@ -623,13 +623,16 @@ impl AppWindow {
     #[cfg(all(feature = "browser", target_os = "linux"))]
     fn browser_move_targets(&self, pane: &str) -> Vec<(String, String)> {
         let Ok((space, tab)) = pane_owner(&self.model, pane) else { return Vec::new() };
-        if space.machine.is_some() || !tab.root.find(pane).is_some_and(workspace_browser) { return Vec::new(); }
-        space.tabs.iter().flat_map(|tab| {
+        let Some(source) = tab.root.find(pane).filter(|node| workspace_browser(node)) else { return Vec::new() };
+        if space.machine.is_some() || (!source.closable() && model_browser_tabs(source).is_some_and(|tabs| tabs.items.len() == 1)) {
+            return Vec::new();
+        }
+        space.tabs.iter().enumerate().flat_map(|(position, tab)| {
             tab.root.visible_blocks().into_iter().filter(|node| workspace_browser(node)).enumerate()
                 .filter(|(_, node)| node.id != pane && pane_owner(&self.model, &node.id).is_ok())
-                .map(|(index, node)| {
+                .map(move |(index, node)| {
                     let label = node.title.clone().unwrap_or_else(|| format!("Browser {}", index + 1));
-                    (node.id.clone(), format!("{} · {label}", tab.name))
+                    (node.id.clone(), format!("{}. {} · {label}", position + 1, tab.name))
                 })
         }).collect()
     }
