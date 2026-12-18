@@ -99,12 +99,12 @@ impl ComponentMaterializer for TabHandle {
                         app.update(cx, |app, cx| app.browser_tab_press(&key.0, &key.1, event.position, cx));
                     }
                 })
-                .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+                .child(canvas(move |bounds, window, cx| {
                     if let Some(app) = window.root::<crate::window::AppWindow>().flatten() {
                         let bounds = bounds.intersect(&window.content_mask().bounds);
                         app.read(cx).record_browser_tab_hitbox(&hit_key.0, &hit_key.1, bounds);
                     }
-                }).absolute().size_full()));
+                }, |_, _, _, _| {}).absolute().size_full()));
         }
         #[cfg(not(all(feature = "browser", target_os = "linux")))]
         request.finish(div())

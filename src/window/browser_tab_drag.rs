@@ -1,6 +1,6 @@
 use super::browser_panes::{model_browser_tabs, workspace_browser};
 use super::*;
-use crate::layout::Edge;
+use crate::{browser_tabs::BrowserTabs, layout::Edge};
 
 pub(super) type TabHitboxes = RefCell<HashMap<String, HashMap<String, Bounds<Pixels>>>>;
 
@@ -19,6 +19,22 @@ pub(super) struct BrowserTabDrag {
 enum DropTarget {
     Reorder { pane: String, index: usize },
     Pane { pane: String, edge: Option<Edge> },
+}
+
+fn strip_drop(
+    tabs: &BrowserTabs,
+    hits: &HashMap<String, Bounds<Pixels>>,
+    at: Point<Pixels>,
+) -> Option<Option<usize>> {
+    let on_strip = |hit: &Bounds<Pixels>| {
+        hit.size.width > px(0.) && (hit.origin.y..hit.origin.y + hit.size.height).contains(&at.y)
+    };
+    hits.values().any(on_strip).then(|| {
+        tabs.items.iter().position(|tab| {
+            hits.get(&tab.id)
+                .is_some_and(|hit| on_strip(hit) && hit.contains(&at))
+        })
+    })
 }
 
 impl AppWindow {
@@ -120,37 +136,29 @@ impl AppWindow {
         let source = tab.root.find(&drag.pane)?;
         let from = model_browser_tabs(source)?;
         let can_leave_source = from.items.len() > 1 || source.closable();
+        let browser_target = workspace_browser(target);
         let hits = self.browser_tab_hitboxes.borrow();
-        if workspace_browser(target)
+        if browser_target
             && let Some(hits) = hits.get(&target.id)
+            && let Some(index) = strip_drop(&model_browser_tabs(target)?, hits, at)
         {
-            let to = model_browser_tabs(target)?;
-            let index = to.items.iter().position(|tab| {
-                hits.get(&tab.id).is_some_and(|hit| {
-                    hit.size.width > px(0.) && hit.size.height > px(0.) && hit.contains(&at)
-                })
-            });
-            if let Some(index) = index {
-                if target.id == drag.pane {
-                    return Some(DropTarget::Reorder {
-                        pane: target.id.clone(),
-                        index,
-                    });
-                }
-                return can_leave_source.then(|| DropTarget::Pane {
+            if target.id == drag.pane {
+                return index.map(|index| DropTarget::Reorder {
                     pane: target.id.clone(),
-                    edge: None,
+                    index,
                 });
             }
+            return can_leave_source.then(|| DropTarget::Pane {
+                pane: target.id.clone(),
+                edge: None,
+            });
         }
         if !can_leave_source || (from.items.len() == 1 && source.id == target.id) {
             return None;
         }
-        (edge.is_some() || (workspace_browser(target) && source.id != target.id)).then(|| {
-            DropTarget::Pane {
-                pane: target.id.clone(),
-                edge,
-            }
+        (edge.is_some() || (browser_target && source.id != target.id)).then(|| DropTarget::Pane {
+            pane: target.id.clone(),
+            edge,
         })
     }
 
@@ -279,5 +287,28 @@ impl AppWindow {
                 |layer| layer.occlude().cursor(CursorStyle::ClosedHand),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_tab_strip_gaps_are_not_split_zones() {
+        let mut tabs = BrowserTabs::default();
+        tabs.insert("first".into(), "about:blank".into());
+        tabs.insert("second".into(), "about:blank".into());
+        let hit = |left| Bounds::new(point(px(left), px(30.)), size(px(80.), px(20.)));
+        let hits = [("first".into(), hit(0.)), ("second".into(), hit(90.))].into();
+        assert_eq!(
+            strip_drop(&tabs, &hits, point(px(100.), px(40.))),
+            Some(Some(1))
+        );
+        assert_eq!(
+            strip_drop(&tabs, &hits, point(px(85.), px(40.))),
+            Some(None)
+        );
+        assert_eq!(strip_drop(&tabs, &hits, point(px(100.), px(10.))), None);
     }
 }

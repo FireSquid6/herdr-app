@@ -237,6 +237,7 @@ impl AppWindow {
     #[cfg(all(feature = "browser", target_os = "linux"))]
     fn close_browsers(&mut self, panes: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         for pane in panes {
+            self.browser_tab_hitboxes.borrow_mut().remove(&pane);
             if let Some(slot) = self.browsers.remove(&pane) {
                 // Frame references may retain the entity, so do not rely on Drop.
                 slot.view.update(cx, |view, cx| view.close(window, cx));
@@ -366,6 +367,10 @@ impl AppWindow {
                     view.set_can_reopen(self.can_reopen_browser_tab(&slot.workspace, slot.ephemeral, slot.machine.as_deref()), cx);
                     if !shown { view.set_visible(false, window, cx); }
                     if let Some(Content::Browser { url, tabs }) = self.model.tab_of(pane).and_then(|t|t.root.find(pane)).and_then(|n|n.content()) {
+                        // Cached chrome may not lay out again when the app redraws its drag preview.
+                        if let Some(hits) = self.browser_tab_hitboxes.borrow_mut().get_mut(pane) {
+                            hits.retain(|id, _| (id == "initial" && tabs.is_empty()) || tabs.items.iter().any(|tab| &tab.id == id));
+                        }
                         view.sync_tabs(tabs.clone(), url, window, cx);
                     }
                     view.set_visible(shown, window, cx);
