@@ -374,6 +374,10 @@ impl Page {
 
     // Never authorize against self.url: it can still name the last safe page.
     fn live_url(&mut self) -> String {
+        if self.shared.certificate_blocked() {
+            self.automation = None;
+            return String::new();
+        }
         let current = self
             .browser
             .main_frame()
@@ -437,13 +441,19 @@ impl Page {
         let status = self.shared.status.lock().unwrap();
         json!({
             "url": self.url, "title": status.title, "page_error": status.error,
-            "origin_epoch": status.origin_epoch,
+            "certificate_error": status.certificate_error,
+            "origin_epoch": if status.certificate_error { 0 } else { status.origin_epoch },
             "loading": status.loading, "can_back": status.can_back, "can_forward": status.can_forward,
             "width": self.size.0, "height": self.size.1,
         })
     }
 
     fn dispatch(&mut self, host: &cef::BrowserHost, event: Event) -> Result<()> {
+        if self.shared.certificate_blocked()
+            && !matches!(event, Event::Navigate { .. } | Event::Back | Event::Forward | Event::Reload | Event::Stop)
+        {
+            return Ok(());
+        }
         match event {
             Event::Navigate { url } => {
                 self.browser

@@ -101,6 +101,7 @@ impl Callbacks {
 
     fn visible_file_owner(&self) -> bool {
         !self.hidden.load(Ordering::Acquire)
+            && !self.certificate_blocked()
             && !self.closing.load(Ordering::Acquire)
             && !self.closed.load(Ordering::Acquire)
     }

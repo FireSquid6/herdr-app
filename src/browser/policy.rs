@@ -24,6 +24,19 @@ pub fn allowed_resource(url: &str) -> bool {
             .any(|scheme| url.starts_with(scheme))
 }
 
+pub fn https_loopback(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    let host = host_port
+        .rsplit_once(':')
+        .filter(|(_, port)| port.parse::<u16>().is_ok())
+        .map_or(host_port, |(host, _)| host);
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
 #[cfg(test)]
 mod safety_tests {
     use super::*;
@@ -44,6 +57,29 @@ mod safety_tests {
     fn remote_is_blocked_without_fallback() {
         assert!(!local_allowed(true));
         assert!(local_allowed(false));
+    }
+    #[test]
+    fn tls_loopback_guidance_matches_only_exact_https_hosts() {
+        for url in [
+            "https://localhost/",
+            "https://127.0.0.1:443/?query",
+            "https://[::1]:8443/",
+            "https://[::1]",
+        ] {
+            assert!(https_loopback(url), "{url}");
+        }
+        for url in [
+            "http://localhost/",
+            "https://localhost.example/",
+            "https://localhost./",
+            "https://localhost@other.example/",
+            "https://other.example/?localhost",
+            "https://127.0.0.2/",
+            "https://127.1/",
+            "https://[::ffff:127.0.0.1]/",
+        ] {
+            assert!(!https_loopback(url), "{url}");
+        }
     }
     #[test]
     fn web_only() {

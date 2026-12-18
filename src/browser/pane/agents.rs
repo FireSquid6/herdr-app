@@ -235,7 +235,9 @@ impl BrowserPane {
                 .context("Remote browser unavailable")?
                 .origin_epoch
         } else {
-            shared.status.lock().unwrap().origin_epoch
+            let status = shared.status.lock().unwrap();
+            ensure!(!status.certificate_error, "Page certificate validation failed");
+            status.origin_epoch
         };
         ensure!(epoch != 0, "Page not ready or worker requires update");
         Ok(epoch)

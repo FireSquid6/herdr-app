@@ -71,6 +71,7 @@ impl BrowserPane {
             .filter(|browser| browser.is_valid() != 0)?;
         let frame = browser.main_frame().filter(|frame| frame.is_valid() != 0)?;
         let status = self.shared.status.lock().ok()?;
+        if status.certificate_error { return None; }
         let target = Target {
             browser: browser.identifier(),
             frame: cef::CefString::from(&frame.identifier()).to_string(),

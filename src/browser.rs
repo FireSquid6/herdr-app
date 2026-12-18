@@ -297,7 +297,7 @@ fn pump_engine() -> bool {
                     if clearing { page.shared.profile.get() == Some(profile) } else { page.workspace == owner.workspace }
                 });
                 if let Some(done) = owner.disconnect.pump(has_pages) {
-                    owner.context.close_all_connections(Some(&mut bridge::Disconnected::new(done)));
+                    owner.context.close_all_connections(Some(&mut bridge::MarkComplete::new(done)));
                 }
             }
             state.ready.ready.load(Ordering::Acquire)

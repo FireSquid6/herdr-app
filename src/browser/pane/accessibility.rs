@@ -17,7 +17,7 @@ impl BrowserPane {
             return None;
         }
         let status = self.shared.status.lock().ok()?;
-        (!status.loading && !status.failed && status.navigation_epoch != 0)
+        (!status.loading && !status.failed && !status.certificate_error && status.navigation_epoch != 0)
             .then_some(status.navigation_epoch)
     }
 
@@ -103,7 +103,7 @@ impl BrowserPane {
         {
             return false;
         }
-        let Some(host) = self.host() else {
+        let Some(host) = self.input_host() else {
             return false;
         };
         self.user_takeover(cx);

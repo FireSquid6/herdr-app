@@ -17,6 +17,7 @@ pub struct LoadStatus {
     pub can_back: bool,
     pub can_forward: bool,
     pub error: Option<String>,
+    pub certificate_error: bool,
     pub failed: bool,
 }
 
@@ -60,6 +61,10 @@ impl Callbacks {
         shared.popup_opener = popup_opener;
         shared.hidden.store(hidden, Ordering::Release);
         Arc::new(shared)
+    }
+
+    pub fn certificate_blocked(&self) -> bool {
+        self.status.lock().unwrap_or_else(|error| error.into_inner()).certificate_error
     }
 
     /// Revoke before hiding, navigating, closing or replacing the native owner.
@@ -123,6 +128,8 @@ wrap_render_handler! {
         fn on_paint(&self, _browser: Option<&mut Browser>, kind: PaintElementType,
             _dirty: Option<&[Rect]>, buffer: *const u8, width: i32, height: i32) {
             if self.shared.hidden.load(Ordering::Acquire) || kind != PaintElementType::VIEW || buffer.is_null() { return; }
+            // Chromium may supply its own interactive SSL interstitial.
+            if self.shared.certificate_blocked() { return; }
             let Some(len) = frame_len(width,height) else { return; };
             if !self.shared.paint_seen.swap(true, Ordering::AcqRel) { tracing::info!(width, height, "first CEF view paint received"); }
             // SAFETY: CEF owns a full width*height*4 BGRA buffer until this callback returns.
@@ -188,7 +195,10 @@ wrap_load_handler! {
                 status.loading = loading != 0;
                 status.can_back = back != 0;
                 status.can_forward = forward != 0;
-                if loading != 0 { status.error = None; status.failed = false; }
+                if loading != 0 {
+                    status.error = None;
+                    status.failed = false;
+                }
             }
         }
         fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition: TransitionType) {
@@ -203,14 +213,24 @@ wrap_load_handler! {
                 retire_favicon(status.favicon.document_changed());
             }
         }
-        fn on_load_error(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, code: Errorcode, text: Option<&CefString>, _url: Option<&CefString>) {
+        fn on_load_error(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, code: Errorcode, text: Option<&CefString>, url: Option<&CefString>) {
             // ERR_ABORTED accompanies deliberate Stop/replacement navigation.
             if code == Errorcode::ABORTED || !frame.is_some_and(|frame| frame.is_main() == 1) { return; }
             tracing::warn!(?code, "CEF main-frame load failed; recoverable native feedback shown");
             let detail: String = text.map(|s| s.to_string()).unwrap_or_else(|| "Network request failed".into()).chars().take(512).collect();
+            let failed_url = url.map(|url| url.to_string()).unwrap_or_default();
+            let guidance = certificate_guidance(code, &failed_url);
             if let Ok(mut status) = self.shared.status.lock() {
                 status.failed = true;
-                status.error = Some(format!("Page could not load: {detail}. Check the address/connection, then Reload or navigate to another address."));
+                status.certificate_error = guidance.is_some();
+                status.error = Some(match guidance {
+                    Some(guidance) => format!("HTTPS blocked: TLS certificate validation failed ({detail}). {guidance} Then reload."),
+                    None => format!("Page could not load: {detail}. Check the address/connection, then Reload or navigate to another address."),
+                });
+            }
+            if guidance.is_some() {
+                self.shared.invalidate_editing();
+                self.shared.mailbox.take();
             }
             if let Ok(mut latest) = self.shared.navigated.lock() { latest.take(); }
         }
@@ -221,11 +241,12 @@ wrap_load_handler! {
                 let url = CefString::from(&frame.url()).to_string();
                 tracing::info!(http_status, origin = %super::policy::diagnostic_origin(&url), "CEF main-frame load ended");
                 if let Ok(mut status) = self.shared.status.lock() {
+                    if http_status > 0 { status.certificate_error = false; }
                     if http_status >= 400 {
                         status.failed = true;
                         status.error = Some(format!("Server returned HTTP {http_status}. Check the address, Reload, or navigate elsewhere."));
                     }
-                    if !status.failed && (url.starts_with("https://") || url.starts_with("http://")) {
+                    if !status.failed && !status.certificate_error && (url.starts_with("https://") || url.starts_with("http://")) {
                         if let Ok(mut latest) = self.shared.navigated.lock() { *latest = Some(url); }
                     }
                 }
@@ -233,6 +254,51 @@ wrap_load_handler! {
         }
     }
 }
+fn certificate_guidance(code: Errorcode, url: &str) -> Option<&'static str> {
+    // Chromium reserves this range for certificate errors; CERT_END is exclusive.
+    let certificate_codes = (*Errorcode::CERT_END.as_ref() as i32 + 1)
+        ..=(*Errorcode::CERT_COMMON_NAME_INVALID.as_ref() as i32);
+    if !certificate_codes.contains(&(*code.as_ref() as i32))
+        && code != Errorcode::SSL_PINNED_KEY_NOT_IN_CERT_CHAIN
+    {
+        return None;
+    }
+    Some(if super::policy::https_loopback(url) {
+        "Use a valid certificate for this address, or explicitly trust your own development certificate in the environment running the browser."
+    } else {
+        "Check the address and system clock, or ask the site operator to fix the certificate."
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn tls_guidance_uses_certificate_errors_and_the_failed_url() {
+    for code in [
+        Errorcode::CERT_COMMON_NAME_INVALID,
+        Errorcode::CERT_DATE_INVALID,
+        Errorcode::CERT_AUTHORITY_INVALID,
+        Errorcode::CERT_SELF_SIGNED_LOCAL_NETWORK,
+    ] {
+        assert!(
+            certificate_guidance(code, "https://[::1]:8443/")
+                .unwrap()
+                .contains("development certificate")
+        );
+        assert!(
+            !certificate_guidance(code, "https://localhost.example/")
+                .unwrap()
+                .contains("development certificate")
+        );
+    }
+    for code in [
+        Errorcode::ABORTED,
+        Errorcode::CONNECTION_REFUSED,
+        Errorcode::CERT_END,
+    ] {
+        assert_eq!(certificate_guidance(code, "https://localhost/"), None);
+    }
+}
+
 // Icon requests use this browser's host/RequestContext, never GPUI HTTP or a
 // global downloader. Only decoded, bounded PNG bytes become a local mod asset.
 fn retire_favicon(asset: Option<String>) {
@@ -368,6 +434,12 @@ wrap_request_handler! {
             // Even rejected new-tab requests must not navigate the opener.
             1
         }
+        fn on_certificate_error(&self, _browser: Option<&mut Browser>, _code: Errorcode,
+            _url: Option<&CefString>, _info: Option<&mut Sslinfo>, callback: Option<&mut Callback>) -> i32 {
+            // Letting Chrome handle this path can display a Proceed link.
+            if let Some(callback) = callback { callback.cancel(); }
+            1
+        }
         fn resource_request_handler(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _request: Option<&mut Request>, _navigation: i32, _download: i32, _initiator: Option<&CefString>, _disable: Option<&mut i32>) -> Option<ResourceRequestHandler> { Some(Resources::new(self.shared.clone())) }
     }
 }
@@ -445,7 +517,7 @@ wrap_client! {
     }
 }
 wrap_completion_callback! {
-    pub struct Disconnected { done: Arc<AtomicBool> }
+    pub struct MarkComplete { done: Arc<AtomicBool> }
     impl CompletionCallback {
         fn on_complete(&self) { self.done.store(true, Ordering::Release); }
     }
@@ -457,9 +529,12 @@ wrap_completion_callback! {
 wrap_request_context_handler! {
     pub struct WorkspaceContext { ready: Arc<AtomicBool> }
     impl RequestContextHandler {
-        fn on_request_context_initialized(&self, _context: Option<&mut RequestContext>) {
+        fn on_request_context_initialized(&self, context: Option<&mut RequestContext>) {
             tracing::info!(ui_thread = currently_on(ThreadId::UI), "workspace request context initialized");
-            self.ready.store(true, Ordering::Release);
+            if let Some(context) = context {
+                // Retire earlier Chromium interstitial decisions before the first request.
+                context.clear_certificate_exceptions(Some(&mut MarkComplete::new(self.ready.clone())));
+            }
         }
     }
 }
@@ -597,6 +672,19 @@ mod tab_visibility_tests {
         display.on_favicon_urlchange(None, Some(&mut empty));
         assert!(shared.status.lock().unwrap().favicon.pending_url().is_none());
     }
+    #[test]
+    fn tls_interstitial_paint_is_not_published() {
+        let shared = Arc::new(Callbacks::default());
+        let pixels = Pixels::new(shared.clone());
+        let bytes = [0u8; 16];
+        shared.status.lock().unwrap().certificate_error = true;
+        pixels.on_paint(None, PaintElementType::VIEW, None, bytes.as_ptr(), 2, 2);
+        assert_eq!(shared.mailbox.counts().0, 0);
+        shared.status.lock().unwrap().certificate_error = false;
+        pixels.on_paint(None, PaintElementType::VIEW, None, bytes.as_ptr(), 2, 2);
+        assert_eq!(shared.mailbox.counts().0, 1);
+    }
+
     #[test]
     fn cef_hidden_paint_callback_never_copies_frames() {
         let shared = Arc::new(Callbacks::default());

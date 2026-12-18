@@ -650,6 +650,12 @@ impl BrowserPane {
     fn host(&self) -> Option<cef::BrowserHost> {
         self.live_browser()?.host()
     }
+    fn input_host(&self) -> Option<cef::BrowserHost> {
+        if self.shared.certificate_blocked() {
+            return None;
+        }
+        self.host()
+    }
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closed { return; }
         self.tick_devtools(window, cx);
@@ -739,7 +745,9 @@ impl BrowserPane {
         let status = self.shared.status.lock().ok().map(|status| status.clone());
         if let Some(status) = status {
             if status != self.status {
+                let certificate_changed = status.certificate_error != self.status.certificate_error;
                 self.status = status;
+                if certificate_changed { self.page_view.update(cx, |_, cx| cx.notify()); }
                 self.refresh_chrome(cx);
                 cx.notify();
             }
@@ -805,6 +813,7 @@ impl BrowserPane {
         let bindings = actions.clone();
         let owner = cx.entity().downgrade();
         let page_focus = self.page_focus.clone().tab_stop(!self.options.remote);
+        let blocked = self.status.certificate_error;
         let content = div()
             .id("browser")
             .role(Role::WebView)
@@ -846,7 +855,7 @@ impl BrowserPane {
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 this.user_takeover(cx);
                 this.remote_pointer("wheel", event.position, pointer_modifiers(&event.modifiers, None), None, Some(event.delta.pixel_delta(px(20.))));
-                if let Some(host) = this.host() {
+                if let Some(host) = this.input_host() {
                     let delta = event.delta.pixel_delta(px(20.));
                     host.send_mouse_wheel_event(
                         Some(&this.mouse(event.position, this.pointer.flags(&event.modifiers))),
@@ -881,10 +890,10 @@ impl BrowserPane {
                     .is_some_and(|code| !matches!(code, 16 | 17 | 18 | 91 | 92))
                     || event.keystroke.key_char.as_ref().is_some_and(|text| !text.is_empty());
                 if changes_selection && this.abandon_clipboard() { this.refresh_chrome(cx); }
-                if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    this.arm_files(window);
-                }
-                if let Some(host) = this.host() {
+                if let Some(host) = this.input_host() {
+                    if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        this.arm_files(window);
+                    }
                     if let Some(code) = super::surface::logical_key(&event.keystroke.key) {
                         host.send_key_event(Some(&cef::KeyEvent {
                             type_: cef::KeyEventType::RAWKEYDOWN,
@@ -910,7 +919,7 @@ impl BrowserPane {
                 if !this.options.remote && event.keystroke.key == "tab"
                     && accessibility::is_page_tab(&event.keystroke.modifiers) { return; }
                 if let (Some(host), Some(code)) = (
-                    this.host(),
+                    this.input_host(),
                     super::surface::logical_key(&event.keystroke.key),
                 ) {
                     host.send_key_event(Some(&cef::KeyEvent {
@@ -950,7 +959,7 @@ impl BrowserPane {
                                 let _ = owner.update(cx, |this, cx| this.accessibility_action(target, window, cx));
                             });
                         }
-                        if let Some(image) = &paint.borrow().image {
+                        if !blocked && let Some(image) = &paint.borrow().image {
                             let started = super::perf::start();
                             let result = window.paint_image(
                                 bounds,
@@ -1081,7 +1090,8 @@ impl BrowserPane {
         if page || address { self.refresh_chrome(cx); }
     }
     fn focused_frame(&self) -> Option<(cef::Frame, super::context_menu::Identity)> {
-        if self.closed || !self.visible || self.options.remote || self.shared.closed.load(Ordering::Acquire) { return None; }
+        if self.closed || !self.visible || self.options.remote || self.shared.closed.load(Ordering::Acquire)
+            || self.shared.certificate_blocked() { return None; }
         let browser = self.browser.as_ref()?;
         let frame = browser.focused_frame()?;
         if frame.is_valid() != 1 { return None; }

@@ -101,6 +101,8 @@ struct Update {
     h264: Option<String>,
     page_error: Option<String>,
     #[serde(default)]
+    certificate_error: bool,
+    #[serde(default)]
     loading: bool,
     #[serde(default)]
     can_back: bool,
@@ -111,7 +113,11 @@ struct Update {
 }
 
 impl Update {
-    fn decode(reply: Value, decoder: &mut Option<((u32, u32), Decoder)>) -> Result<Self> {
+    fn decode(
+        reply: Value,
+        decoder: &mut Option<((u32, u32), Decoder)>,
+        destination: &str,
+    ) -> Result<Self> {
         let mut update: Self = serde_json::from_value(reply)?;
         let size = (update.width, update.height);
         ensure!(
@@ -122,6 +128,11 @@ impl Update {
             crate::browser::policy::allowed_navigation(&update.url),
             "Invalid remote browser URL"
         );
+        if update.certificate_error
+            && let Some(error) = &mut update.page_error
+        {
+            *error = format!("Remote browser on {destination}: {error}");
+        }
         if let Some(data) = update.h264.take() {
             if !matches!(decoder, Some((current, _)) if *current == size) {
                 *decoder = Some((size, Decoder::new(update.width, update.height)?));
@@ -187,7 +198,8 @@ impl Viewer {
                     if maintenance && reply.is_ok() {
                         continue;
                     }
-                    let update = reply.and_then(|reply| Update::decode(reply, &mut decoder));
+                    let update = reply
+                        .and_then(|reply| Update::decode(reply, &mut decoder, &route.machine.id));
                     let failed = update.is_err();
                     if send.send(update).is_err() || failed {
                         break;
@@ -246,7 +258,8 @@ impl Viewer {
         if self.automation.is_none() {
             return Ok(None);
         }
-        Ok(self.poll(None)?.map(|update| (update.url, update.title)))
+        Ok(self.poll(None)?.filter(|update| !update.certificate_error)
+            .map(|update| (update.url, update.title)))
     }
 
     fn poll(&mut self, size: Option<(u32, u32)>) -> Result<Option<Update>> {
@@ -339,18 +352,24 @@ impl BrowserPane {
                 return;
             }
         };
-        let navigated = update.url != self.url;
+        let navigated = !update.certificate_error && update.url != self.url;
+        let certificate_changed = self.status.certificate_error != update.certificate_error;
         let changed = navigated
             || self.status.loading != update.loading
             || self.status.title != update.title
             || self.status.error != update.page_error
+            || certificate_changed
             || self.status.can_back != update.can_back
             || self.status.can_forward != update.can_forward;
         self.status.loading = update.loading;
         self.status.can_back = update.can_back;
         self.status.can_forward = update.can_forward;
         self.status.error = update.page_error;
+        self.status.certificate_error = update.certificate_error;
         self.status.title = update.title;
+        if certificate_changed {
+            self.page_view.update(cx, |_, cx| cx.notify());
+        }
         if navigated {
             self.url = update.url;
             if let Some(tab) = self
@@ -392,6 +411,9 @@ impl BrowserPane {
     }
 
     pub(super) fn remote_key(&mut self, key: &Keystroke, down: bool) {
+        if self.status.certificate_error {
+            return;
+        }
         if let Some(viewer) = &mut self.viewer {
             let mut event = json!({
                 "type":"key", "down":down, "key":key.key,
@@ -414,6 +436,9 @@ impl BrowserPane {
         button: Option<MouseButton>,
         delta: Option<Point<Pixels>>,
     ) {
+        if self.status.certificate_error {
+            return;
+        }
         let Some(viewer) = &mut self.viewer else {
             return;
         };
@@ -456,6 +481,23 @@ mod tests {
             automation: None,
         };
         (viewer, polls, send)
+    }
+
+    #[test]
+    fn tls_error_names_routed_machine_and_older_replies_still_decode() -> Result<()> {
+        let mut reply = json!({
+            "title":"", "url":"https://localhost/", "width":800, "height":600,
+            "page_error":"HTTPS blocked"
+        });
+        let old = Update::decode(reply.clone(), &mut None, "dev-worker")?;
+        assert_eq!(old.page_error.as_deref(), Some("HTTPS blocked"));
+        reply["certificate_error"] = json!(true);
+        let new = Update::decode(reply, &mut None, "dev-worker")?;
+        assert_eq!(
+            new.page_error.as_deref(),
+            Some("Remote browser on dev-worker: HTTPS blocked")
+        );
+        Ok(())
     }
 
     #[test]

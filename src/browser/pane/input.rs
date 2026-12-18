@@ -54,7 +54,7 @@ impl BrowserPane {
         if !self.visible || self.options.remote || self.shared.closed.load(Ordering::Acquire) {
             return None;
         }
-        self.host()
+        self.input_host()
     }
 
     pub(super) fn pointer_down(

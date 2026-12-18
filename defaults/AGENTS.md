@@ -1010,6 +1010,10 @@ The main ones:
   the remote machine. SSH requires a destination core started with
   `HERDR_BROWSER_SSH=1` and a configured worker. Localhost discovery runs there.
   No remote page clipboard, shared cookies or local network fallback.
+  Invalid HTTPS certificates are blocked, including on loopback. Fix the server
+  certificate or explicitly trust your own development certificate in the
+  environment running CEF; for remote panes that is the named destination, not
+  the viewer. Herdr has no certificate bypass. HTTP loopback is unchanged.
   Builds without browser support preserve saved panes and show
   an explanatory placeholder; new native pages/navigation report unavailable, but restored tab selection, reordering and closing remain available.
   Legacy content `{ "url": "https://example.com" }` remains readable. Tabbed
