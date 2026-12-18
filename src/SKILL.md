@@ -302,7 +302,30 @@ clipboard operations are guest-only when forwarded; there is no host input
 injection. Hiding or quitting preserves the workspace. Close and Restart
 require confirmation and destroy its private files. If a synced layout removed
 an owned pane, `desktop.recover {id, space}` places the recorded workspace back
-on its original machine. It never adopts anything from `adm list`.
+on its original machine. Recovery never adopts anything from `adm list`.
+
+### Observe an independently running local ADM session
+
+On Linux, use `adm list` in the same ADM runtime namespace as the window
+(the default, or the window's `ADM_RUNTIME_DIR`). Choose a **running** session
+by its exact `id`, then run:
+
+```sh
+herdr-app do desktop.attach '{"id":"n-demo"}'
+```
+
+Attach opens an **External Desktop** in Observe mode. Select **Take control**
+only if you want to send pointer and keyboard input and ADM supports held
+input. Blurring the pane releases held input; Ctrl+Shift+Escape releases and
+returns to Observe. Herdr does not grant agents access to external sessions;
+stop independent ADM automation before taking control, since ADM only
+arbitrates between its own connections while input is held. No clipboard is
+shared or exposed by the pane.
+
+**Detach pane**, closing the tab, and quitting Herdr never stop the session.
+Attach again to resume, or use **Reconnect** in its existing pane. If the
+original session ends, the pane disconnects; a newly created session with the
+same name must be explicitly selected again. Remote spaces cannot attach.
 
 Requires an optional compatible ADM runtime; independent of CEF. Remote
 spaces require the original paired peer and its explicit worker opt-in. The

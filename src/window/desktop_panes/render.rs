@@ -147,7 +147,7 @@ impl AppWindow {
         }
         let pane = targets
             .into_iter()
-            .find(|pane| self.desktops.records.contains_key(pane))?;
+            .find(|pane| self.desktops.records.get(pane).is_some_and(|record| record.attachment.is_none()))?;
         if !person || name != "pane.close" {
             return Some(
                 json!({"error":"Close each owned Desktop with its toolbar before closing this pane, tab or space"}),
@@ -194,7 +194,7 @@ impl AppWindow {
                 .desktops
                 .slots
                 .get(pane)
-                .is_some_and(|slot| slot.image.is_some() && slot.state["capabilities"]["heldInput"] == true)
+                .is_some_and(Slot::can_take)
         {
             return;
         }
@@ -280,6 +280,24 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        if self.desktops.records.get(pane).is_some_and(|record| record.attachment.is_some()) {
+            match op {
+                "detach-pane" => {
+                    self.run("pane.close", json!({"pane":pane}), window, cx);
+                    return Ok(());
+                }
+                "reconnect" => {
+                    self.release_desktop(pane, false, cx);
+                    if let Some(slot) = self.desktops.slots.get_mut(pane) {
+                        if let Some((_, _, image)) = slot.image.take() {
+                            let _ = window.drop_image(image);
+                        }
+                        slot.state = json!({"status":"connecting"});
+                    }
+                }
+                _ => bail!("This operation is unavailable on an external ADM session"),
+            }
+        }
         if op == "reconnect" {
             if self
                 .desktops
@@ -414,11 +432,12 @@ impl AppWindow {
             .bg(c("background"))
             .text_sm()
             .child(format!(
-                "{mode} · {}",
+                "{}{mode} · {}",
+                if slot.attached { "External Desktop · " } else { "" },
                 dims.map_or_else(|| "–".into(), |(width, height)| format!("{width}×{height}"))
             ))
             .when(
-                !slot.taking && slot.image.is_some() && slot.state["capabilities"]["heldInput"] == true,
+                !slot.taking && slot.can_take(),
                 |el| {
                     let pane = pane.to_owned();
                     el.child(button(
@@ -442,14 +461,17 @@ impl AppWindow {
                 ))
             })
             .child(action("reconnect", "Reconnect"))
-            .when(slot.state["capabilities"]["resize"] == true, |el| {
-                el.child(action("resolution", "Resolution"))
-            })
-            .when(slot.state["capabilities"]["screenshot"] == true, |el| {
-                el.child(action("screenshot", "Screenshot"))
-            })
-            .child(action("restart.ask", "Restart"))
-            .child(action("close.ask", "Close"));
+            .when(slot.attached, |el| el.child(action("detach-pane", "Detach pane")))
+            .when(!slot.attached, |el| {
+                el.when(slot.state["capabilities"]["resize"] == true, |el| {
+                    el.child(action("resolution", "Resolution"))
+                })
+                .when(slot.state["capabilities"]["screenshot"] == true, |el| {
+                    el.child(action("screenshot", "Screenshot"))
+                })
+                .child(action("restart.ask", "Restart"))
+                .child(action("close.ask", "Close"))
+            });
         let confirmation = slot.confirm.map(|confirm| {
             div()
                 .p_1()

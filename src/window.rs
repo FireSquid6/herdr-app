@@ -3616,6 +3616,15 @@ impl AppWindow {
             && let Some(space) = Self::arg(&args, "id").and_then(|id| self.model.space_of(id))
             && let Err(error) = self.require_document(space.machine.as_deref())
         { return json!({"error":error}); }
+        if name == "desktop.attach" {
+            return match self.desktop_attach(args, reply.clone(), window, cx) {
+                Ok(()) => {
+                    reply.take();
+                    json!({"ok":true})
+                },
+                Err(error) => json!({"error":format!("{error:#}")}),
+            };
+        }
         if let Some(result) = self.desktop_close_guard(name, &args, person, window, cx) {
             return result;
         }

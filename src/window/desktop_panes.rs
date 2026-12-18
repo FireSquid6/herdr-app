@@ -1,6 +1,6 @@
 mod render;
 use super::*;
-use crate::desktop::{self, Desktop, Record, Route};
+use crate::desktop::{self, Attachment, Desktop, Record, Route};
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{Bounds, KeyDownEvent, KeyUpEvent, MouseButton, RenderImage, canvas, point, px, size};
 use std::{cell::Cell, rc::Rc, sync::mpsc::Sender, time::Instant};
@@ -36,6 +36,7 @@ struct Slot {
     focus: FocusHandle,
     instance: String,
     state: Value,
+    attached: bool,
     image: Option<(u16, u16, Arc<RenderImage>)>,
     surface: Rc<Cell<Bounds<Pixels>>>,
     taking: bool,
@@ -49,8 +50,21 @@ struct Slot {
     _activation: Subscription,
 }
 
+impl Slot {
+    fn can_take(&self) -> bool {
+        self.image.is_some() && if self.attached {
+            desktop::attachment_control(&self.state)
+        } else {
+            self.state["capabilities"]["heldInput"] == true
+        }
+    }
+}
+
 impl Drop for Slot {
     fn drop(&mut self) {
+        if self.attached {
+            self.desktop.release();
+        }
         if let Some(approval) = self.approval.take() {
             let _ = approval.reply.send(json!({"error":"Desktop approval cancelled"}));
         }
@@ -132,9 +146,12 @@ impl AppWindow {
     }
 
     fn desktop_route(&self, record: &Record) -> Result<Route> {
+        if let Some(attachment) = &record.attachment {
+            ensure!(record.machine.is_none(), "External ADM sessions are local only");
+            return Ok(Route::Attached(attachment.clone()));
+        }
         let Some(machine) = record.machine.as_deref() else {
-            let home = std::path::absolute(mods::app_dir())?;
-            return Ok(Route::Local(format!("local:{}", home.display())));
+            return Ok(Route::Local(desktop::local_namespace()?));
         };
         let peer = self
             .documents
@@ -245,6 +262,8 @@ impl AppWindow {
         let route = self.desktop_route(&record)?;
         let focus = cx.focus_handle();
         let instance = desktop::secret()?;
+        let attached = record.attachment.is_some();
+        ensure!(!attached || opening.is_none(), "External sessions cannot receive desktop grants");
         let desktop = Desktop::start(route, record, create)?;
         let state = desktop.state.clone();
         let frames = desktop.frames.clone();
@@ -278,6 +297,9 @@ impl AppWindow {
                             else {
                                 return;
                             };
+                            if slot.attached && slot.state.get("error").is_some() {
+                                return;
+                            }
                             if !this
                                 .model
                                 .active_tab()
@@ -313,6 +335,7 @@ impl AppWindow {
                 focus,
                 instance,
                 state: json!({"status":"connecting"}),
+                attached,
                 image: None,
                 surface: Rc::new(Cell::new(Bounds::default())),
                 taking: false,
@@ -380,6 +403,7 @@ impl AppWindow {
         &mut self,
         args: &Value,
         recover: Option<&str>,
+        attachment: Option<Attachment>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(String, Record)> {
@@ -408,6 +432,7 @@ impl AppWindow {
             "Ambiguous desktop space"
         );
         let machine = self.machine_of(&space);
+        ensure!(attachment.is_none() || machine.is_none(), "External ADM sessions are local only");
         self.require_document(machine.as_deref()).map_err(anyhow::Error::msg)?;
         let peer = match machine.as_deref() {
             None => None,
@@ -418,13 +443,19 @@ impl AppWindow {
                     .context("Remote desktop requires a paired machine")?,
             ),
         };
-        let (pane, record) = if let Some(pane) = recover {
-            ensure!(self.model.tab_of(pane).is_none(), "Desktop is already placed");
+        let previous = attachment.as_ref().and_then(|target| {
+            self.desktops.records.iter().find_map(|(pane, record)| {
+                (record.attachment.as_ref() == Some(target)).then(|| pane.clone())
+            })
+        });
+        let (pane, record) = if let Some(pane) = recover.or(previous.as_deref()) {
+            ensure!(self.model.tab_of(pane).is_none(), "Desktop is already placed; use its pane to reconnect");
             let saved = self
                 .desktops
                 .records
                 .get(pane)
                 .context("No private desktop with this pane ID")?;
+            ensure!(saved.attachment.is_none() || attachment.is_some(), "Use desktop.attach for external sessions");
             ensure!(
                 saved.machine == machine && saved.peer == peer,
                 "Recovery requires the desktop's original machine"
@@ -444,11 +475,12 @@ impl AppWindow {
                 peer,
                 width: read("width", 1280)?,
                 height: read("height", 720)?,
+                attachment,
             };
             ensure!(record.valid(), "Desktop resolution exceeds the backend budget");
             let pane = self.model.fresh_id_on("p", machine.as_deref());
             self.desktops.records.insert(pane.clone(), record.clone());
-            if let Err(error) = desktop::persist(&self.desktops.records) {
+            if let Err(error) = desktop::persist(&self.desktops.records, record.attachment.is_some()) {
                 self.desktops.records.remove(&pane);
                 return Err(error);
             }
@@ -457,7 +489,8 @@ impl AppWindow {
         let node = Node::block(pane.clone(), Content::Desktop { desktop: true });
         if place == "tab" {
             let tab = self.model.fresh_id_on("tb", machine.as_deref());
-            self.model.add_tab(&space, Tab::with_pane(&tab, "Desktop", node));
+            let title = if record.attachment.is_some() { "External Desktop" } else { "Desktop" };
+            self.model.add_tab(&space, Tab::with_pane(&tab, title, node));
             self.model.active = Some(space);
         } else {
             let target = target.context("No pane to split")?;
@@ -481,10 +514,50 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Value> {
-        let (pane, _) = self.place_desktop(args, recover, window, cx)?;
+        let (pane, _) = self.place_desktop(args, recover, None, window, cx)?;
         self.start_desktop(&pane, recover.is_none(), opening, window, cx)?;
         self.sync(window, cx);
         Ok(json!({"pane":pane}))
+    }
+
+    pub(super) fn desktop_attach(
+        &mut self,
+        mut args: Value,
+        reply: Option<Sender<Value>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let id = Self::owned(&args, "id").context("Choose a session ID from adm list")?;
+        let (key, fallback) = if Self::arg(&args, "place").unwrap_or("tab") == "tab" {
+            ("space", self.model.active.clone())
+        } else {
+            ("pane", self.model.focused_pane())
+        };
+        let destination = if args[key].is_null() {
+            fallback.context("Open a local space before attaching a desktop")?
+        } else {
+            Self::owned(&args, key).context("Expected a pane or space ID")?
+        };
+        args[key] = json!(destination);
+        let namespace = desktop::local_namespace()?;
+        let discovery = cx.background_executor().spawn(async move { Attachment::discover(id, &namespace) });
+        cx.spawn_in(window, async move |this, cx| {
+            let discovered = discovery.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let result = discovered.and_then(|target| {
+                    let (pane, _) = this.place_desktop(&args, None, Some(target), window, cx)?;
+                    this.start_desktop(&pane, false, None, window, cx)?;
+                    this.sync(window, cx);
+                    Ok(json!({"pane":pane}))
+                });
+                if let Some(reply) = reply {
+                    let _ = reply.send(result.unwrap_or_else(|error| json!({"error":format!("{error:#}")})));
+                } else if let Err(error) = result {
+                    this.command_error("desktop.attach", &format!("{error:#}"), window, cx);
+                }
+            });
+        }).detach();
+        Ok(())
     }
 
     pub(super) fn desktop_ipc(
@@ -501,7 +574,7 @@ impl AppWindow {
             let mut panes: BTreeMap<_, _> = self.desktops.records.iter().map(|(pane, record)| {
                 let status = self.desktops.slots.get(pane).map(|slot| slot.state["status"].as_str().unwrap_or("unavailable")).unwrap_or("detached");
                 let streaming = self.desktops.slots.get(pane).is_some_and(|slot| slot.image.is_some());
-                (pane.clone(), json!({"pane":pane,"machine":record.machine,"status":status,"streaming":streaming,"placed":owner(&self.model,pane).is_some()}))
+                (pane.clone(), json!({"pane":pane,"machine":record.machine,"status":status,"streaming":streaming,"placed":owner(&self.model,pane).is_some(),"external":record.attachment.is_some()}))
             }).collect();
             for space in &self.model.spaces {
                 for node in space
@@ -528,6 +601,7 @@ impl AppWindow {
             .records
             .get(pane)
             .context("Desktop is not owned by this app")?;
+        ensure!(record.attachment.is_none(), "External ADM sessions are human-only in Herdr");
         self.desktop_route(record)?;
         ensure!(
             owner(&self.model, pane).is_none_or(|space| space.machine == record.machine),
@@ -650,7 +724,7 @@ impl AppWindow {
                     if !this.desktops.slots.get(&pane).is_some_and(|slot| slot.instance == instance) { return; }
                     if action == "close" && value["ok"] == true {
                         if let Some(record) = this.desktops.records.remove(&pane)
-                            && let Err(error) = desktop::persist(&this.desktops.records)
+                            && let Err(error) = desktop::persist(&this.desktops.records, false)
                         {
                             this.desktops.records.insert(pane.clone(), record);
                             value = json!({"error":format!("Desktop destroyed but ownership ledger could not be updated: {error}")});
@@ -668,7 +742,7 @@ impl AppWindow {
                         && let (Some(width),Some(height)) = (value["width"].as_u64(),value["height"].as_u64())
                     {
                         (record.width,record.height) = (width as u16,height as u16);
-                        if let Err(error) = desktop::persist(&this.desktops.records) {
+                        if let Err(error) = desktop::persist(&this.desktops.records, false) {
                             value = json!({"error":format!("Resize completed but resolution could not be saved: {error}")});
                         }
                     }

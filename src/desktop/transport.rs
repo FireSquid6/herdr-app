@@ -1,5 +1,5 @@
 use super::{
-    MAX_PNG, Record,
+    Attachment, MAX_PNG, Record, Socket,
     adm::{self, Adm, Control, Events},
     dimensions, rfb,
 };
@@ -25,6 +25,7 @@ const KEEPALIVE: Duration = Duration::from_secs(2);
 #[derive(Clone)]
 pub(crate) enum Route {
     Local(String),
+    Attached(Attachment),
     Remote { core: Arc<crate::hc::Core>, peer: String },
 }
 
@@ -85,8 +86,7 @@ struct Stream {
 }
 
 impl Stream {
-    fn open(adm: &Adm) -> Result<Self> {
-        let socket = adm.stream()?;
+    fn open(socket: Socket) -> Result<Self> {
         let cancel = socket.try_clone()?;
         let (frames, received) = async_channel::bounded(1);
         let (errors, failure) = mpsc::channel();
@@ -105,6 +105,13 @@ impl Stream {
             frames: received,
             errors: failure,
         })
+    }
+
+    fn frame(&self) -> Result<Option<Frame>> {
+        if let Ok(err) = self.errors.try_recv() {
+            bail!("{err}");
+        }
+        Ok(self.frames.try_recv().ok())
     }
 
     fn read(mut rfb: rfb::Reader, frames: &async_channel::Sender<Frame>) -> Result<()> {
@@ -155,6 +162,7 @@ fn error(error: anyhow::Error) -> Value {
 
 impl Desktop {
     pub fn start(route: Route, record: Record, create: bool) -> Result<Self> {
+        let attached = matches!(route, Route::Attached(_));
         let (jobs, incoming) = mpsc::sync_channel(24);
         let (frame, frames) = async_channel::bounded(1);
         let (state, updates) = async_channel::bounded(1);
@@ -174,7 +182,7 @@ impl Desktop {
                         run_session(session, incoming, &frame, &state, &look, &generation, &pointer);
                     }
                     Err(err) => {
-                        let _ = state.force_send(error(err));
+                        let _ = state.force_send(connection_error(attached, err));
                     }
                 }
             })?;
@@ -220,6 +228,14 @@ impl Desktop {
     }
 }
 
+fn connection_error(attached: bool, err: anyhow::Error) -> Value {
+    if attached {
+        json!({"status":"disconnected", "error":format!("External Desktop disconnected: {err:#}")})
+    } else {
+        error(err)
+    }
+}
+
 fn run_session(
     mut session: Session,
     incoming: mpsc::Receiver<Work>,
@@ -229,6 +245,7 @@ fn run_session(
     generation: &AtomicU64,
     motion: &Motion,
 ) {
+    let attached = matches!(session, Session::Attached(_));
     let mut displayed = false;
     let mut attempted = false;
     let mut last = std::time::Instant::now();
@@ -242,7 +259,7 @@ fn run_session(
         let next = generation.load(Ordering::Acquire);
         if next != epoch {
             if let Err(err) = session.perform("release", &Value::Null) {
-                let _ = state.force_send(error(err));
+                let _ = state.force_send(connection_error(attached, err));
                 break;
             }
             epoch = next;
@@ -260,10 +277,16 @@ fn run_session(
                 }
                 continue;
             }
-            let result = session.perform(&action, &params).unwrap_or_else(error);
+            let result = session.perform(&action, &params).unwrap_or_else(|err| {
+                connection_error(attached && action == "reconnect", err)
+            });
             let closed = action == "close" && result["ok"] == true;
             if matches!(action.as_str(), "resize" | "restart" | "reconnect") && result.get("error").is_none() {
                 attempted = false;
+            }
+            if attached && action == "reconnect" {
+                displayed = false;
+                attempted = result.get("error").is_some();
             }
             if matches!(action.as_str(), "resize" | "restart" | "close" | "reconnect" | "info") {
                 let _ = state.force_send(result.clone());
@@ -289,7 +312,8 @@ fn run_session(
             }
         }
         let shown = visible.load(Ordering::Acquire);
-        if !shown {
+        // A failed external display waits for Reconnect, including across tab switches.
+        if !shown && (!attached || displayed) {
             attempted = false;
         }
         if (!shown && displayed) || (shown && !attempted) {
@@ -297,7 +321,7 @@ fn run_session(
             match session.show(shown) {
                 Ok(()) => displayed = shown,
                 Err(err) => {
-                    let _ = state.force_send(error(err));
+                    let _ = state.force_send(connection_error(attached, err));
                     displayed = false;
                 }
             }
@@ -309,8 +333,8 @@ fn run_session(
                 }
                 Ok(None) => {}
                 Err(err) => {
-                    let _ = state.force_send(error(err));
                     let _ = session.show(false);
+                    let _ = state.force_send(connection_error(attached, err));
                     displayed = false;
                 }
             }
@@ -337,7 +361,7 @@ struct Local {
 impl Local {
     fn show(&mut self, show: bool) -> Result<()> {
         if show && self.stream.is_none() {
-            self.stream = Some(Stream::open(&self.adm)?);
+            self.stream = Some(Stream::open(self.adm.stream()?)?);
         }
         if !show {
             self.stream.take();
@@ -347,10 +371,7 @@ impl Local {
 
     fn frame(&self) -> Result<Option<Frame>> {
         let Some(stream) = &self.stream else { return Ok(None) };
-        if let Ok(err) = stream.errors.try_recv() {
-            bail!("{err}");
-        }
-        Ok(stream.frames.try_recv().ok())
+        stream.frame()
     }
 
     fn perform(&mut self, action: &str, params: &Value) -> Result<Value> {
@@ -396,6 +417,103 @@ impl Local {
     }
 }
 
+struct Attached {
+    target: Attachment,
+    adm: Adm,
+    stream: Option<Stream>,
+    control: Option<Control>,
+    can_control: bool,
+}
+
+impl Attached {
+    fn show(&mut self, show: bool) -> Result<()> {
+        if !show {
+            self.control.take();
+            self.stream.take();
+        } else if self.stream.is_none() {
+            self.target.verify()?;
+            let socket = self.adm.stream()?;
+            self.target.verify()?;
+            self.stream = Some(Stream::open(socket)?);
+        }
+        Ok(())
+    }
+
+    fn perform(&mut self, action: &str, params: &Value) -> Result<Value> {
+        match action {
+            "release" => {
+                // ADM releases this connection's held input on disconnect.
+                self.control.take();
+                Ok(json!({"ok":true}))
+            }
+            "reconnect" => {
+                self.show(false)?;
+                let info = self.target.info(&self.adm)?;
+                self.can_control = attachment_control(&info);
+                Ok(info)
+            }
+            op if adm::interactive(op) || op == "pointer.button" => self.input(op, params),
+            _ => bail!("This operation is unavailable on an external ADM session"),
+        }
+    }
+
+    fn input(&mut self, action: &str, params: &Value) -> Result<Value> {
+        ensure!(
+            self.can_control && self.stream.as_ref().is_some_and(|stream| !stream.frames.is_closed()),
+            "External Desktop control requires a live display and held-input support"
+        );
+        if self.control.is_none() {
+            self.target.verify()?;
+            let control = self.adm.control()?;
+            self.target.verify()?;
+            self.control = Some(control);
+        }
+        self.adm.perform(action, params, &mut self.control)
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn external_desktop_releases_by_disconnect_and_refuses_lifecycle_and_clipboard() {
+    use std::{io::Read as _, os::unix::fs::DirBuilderExt as _};
+    let id = format!("n-attach-{}", &super::secret().unwrap()[..16]);
+    let directory = crate::test_tmp().join(&id);
+    std::fs::DirBuilder::new().mode(0o700).create(&directory).unwrap();
+    let target = Attachment::bind(id, directory.clone()).unwrap();
+    let (local, mut peer) = Socket::pair().unwrap();
+    peer.set_nonblocking(true).unwrap();
+    let mut attached = Attached {
+        adm: target.adm(),
+        target,
+        stream: None,
+        control: Some(Control::from_socket(local)),
+        can_control: true,
+    };
+    for op in ["close", "restart", "resize", "exec", "clipboard.read", "clipboard.write", "input.key"] {
+        assert!(attached.perform(op, &Value::Null).is_err(), "accepted {op}");
+    }
+    assert_eq!(peer.read(&mut [0]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(attached.perform("release", &Value::Null).unwrap()["ok"], true);
+    assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+    std::fs::remove_dir(directory).unwrap();
+}
+
+#[test]
+fn external_desktop_requires_all_control_capabilities() {
+    let mut info = json!({"capabilities":{"control":true,"heldInput":true,"input":true}});
+    assert!(attachment_control(&info));
+    for feature in ["control", "heldInput", "input"] {
+        info["capabilities"][feature] = json!(false);
+        assert!(!attachment_control(&info), "accepted missing {feature}");
+        info["capabilities"][feature] = json!(true);
+    }
+}
+
+pub(crate) fn attachment_control(info: &Value) -> bool {
+    let caps = &info["capabilities"];
+    caps["control"] == true && caps["heldInput"] == true && caps["input"] == true
+}
+
 struct Remote {
     core: Arc<crate::hc::Core>,
     peer: String,
@@ -430,6 +548,7 @@ impl Drop for Remote {
 
 enum Session {
     Local(Local),
+    Attached(Attached),
     Remote(Remote),
 }
 
@@ -450,6 +569,21 @@ impl Session {
                         stream: None,
                         control: None,
                         events: None,
+                    }),
+                    info,
+                ))
+            }
+            Route::Attached(target) => {
+                ensure!(!create, "Cannot create an external ADM session");
+                let adm = target.adm();
+                let info = target.info(&adm)?;
+                Ok((
+                    Self::Attached(Attached {
+                        target,
+                        adm,
+                        stream: None,
+                        control: None,
+                        can_control: attachment_control(&info),
                     }),
                     info,
                 ))
@@ -482,6 +616,7 @@ impl Session {
     fn show(&mut self, show: bool) -> Result<()> {
         match self {
             Self::Local(local) => local.show(show),
+            Self::Attached(attached) => attached.show(show),
             Self::Remote(remote) => remote.exchange("poll", "visible", json!({"show":show})).map(|_| ()),
         }
     }
@@ -489,6 +624,7 @@ impl Session {
     fn frame(&self) -> Result<Option<Frame>> {
         match self {
             Self::Local(local) => local.frame(),
+            Self::Attached(attached) => attached.stream.as_ref().map_or(Ok(None), Stream::frame),
             Self::Remote(remote) => Frame::decode(&remote.exchange("poll", "frame", Value::Null)?),
         }
     }
@@ -496,6 +632,7 @@ impl Session {
     fn perform(&mut self, action: &str, params: &Value) -> Result<Value> {
         match self {
             Self::Local(local) => local.perform(action, params),
+            Self::Attached(attached) => attached.perform(action, params),
             Self::Remote(remote) => remote.exchange("poll", action, params.clone()),
         }
     }

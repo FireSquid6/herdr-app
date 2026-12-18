@@ -1137,7 +1137,12 @@ herdr-app commands    # every command and its arguments
   this app's private ownership ledger back on its original machine. No session
   ID or token is in the synced layout. It does not create a workspace or adopt
   one from another app. Use `hc desktop list` to find the pane ID.
-- When a person takes over, only that pane receives their input and agent
+- On Linux, a person can select an exact running ID from `adm list` with
+  `desktop.attach {id, place?, space?, pane?}` in a local space. This starts in
+  Observe. **Take control** is human-only; focus loss or Ctrl+Shift+Escape
+  releases input. No agent grants or clipboard access. Closing the pane
+  detaches without stopping ADM; Reconnect never substitutes a new session.
+- When a person takes over an owned desktop, only that pane receives their input and agent
   mutations stop. Closing or restarting destroys its private files and asks
   for confirmation; hiding or quitting does not. Desktop panes work without
   the browser feature. Unsupported local runtimes and unavailable remote

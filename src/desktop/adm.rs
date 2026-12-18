@@ -20,16 +20,19 @@ pub(super) struct Adm {
 }
 
 impl Adm {
-    pub fn new(namespace: &str, key: &str, remote: bool) -> Result<Self> {
-        ensure!(is_secret(key), "Invalid ownership key");
+    pub fn owned_root(namespace: &str) -> PathBuf {
         let digest = crate::update::sha256(namespace.as_bytes());
         // Sway and WayVNC have short Unix socket path budgets.
-        let root = if cfg!(unix) {
+        if cfg!(unix) {
             PathBuf::from("/tmp")
         } else {
             std::env::temp_dir()
         }
-        .join(format!("hda-{}", &digest[..20]));
+        .join(format!("hda-{}", &digest[..20]))
+    }
+
+    pub fn new(namespace: &str, key: &str, remote: bool) -> Result<Self> {
+        ensure!(is_secret(key), "Invalid ownership key");
         let mut number = u128::from_str_radix(key, 16)?;
         let mut name = [b'0'; 26];
         for digit in name.iter_mut().rev() {
@@ -37,18 +40,33 @@ impl Adm {
             number /= 32;
         }
         Ok(Self {
-            root,
+            root: Self::owned_root(namespace),
             id: format!("n-d{}", std::str::from_utf8(&name)?),
             remote,
         })
     }
 
+    pub(super) fn selected(directory: &Path, id: &str) -> Self {
+        Self {
+            root: directory.parent().expect("validated ADM directory").to_owned(),
+            id: id.to_owned(),
+            remote: false,
+        }
+    }
+
     fn run(&self, args: &[&str]) -> Result<Value> {
+        Self::command(args, Some(&self.root), Some(&self.directory()))
+    }
+
+    pub(super) fn command(args: &[&str], root: Option<&Path>, directory: Option<&Path>) -> Result<Value> {
         let program = std::env::var_os("HERDR_ADM").unwrap_or_else(|| OsString::from("adm"));
-        let output = Command::new(program)
+        let mut command = Command::new(program);
+        if let Some(root) = root {
+            command.env("ADM_RUNTIME_DIR", root);
+        }
+        let output = command
             .args(args)
             .stdin(Stdio::null())
-            .env("ADM_RUNTIME_DIR", &self.root)
             .env_remove("HERDR_DESKTOP_TOKEN")
             .env_remove("HERDR_DESKTOP")
             .env_remove("HERDR_DESKTOP_NAMESPACE")
@@ -59,7 +77,10 @@ impl Adm {
             .context("ADM unavailable; install the pinned runtime or set HERDR_ADM")?;
         if !output.status.success() {
             let message = String::from_utf8_lossy(&output.stderr);
-            let message = message.replace(&*self.directory().to_string_lossy(), "[private desktop]");
+            let message = match directory {
+                Some(path) => message.replace(&*path.to_string_lossy(), "[private desktop]"),
+                None => message.into_owned(),
+            };
             bail!(
                 "ADM {}: {}",
                 args[0],
@@ -156,7 +177,7 @@ impl Adm {
         let path = Path::new(value["socket"].as_str().context("ADM did not return a socket")?);
         let rel = path
             .strip_prefix(self.directory())
-            .context("ADM socket is outside the owned desktop")?;
+            .context("ADM socket is outside the selected desktop")?;
         ensure!(
             rel.components()
                 .all(|component| matches!(component, Component::Normal(_))),
@@ -177,10 +198,7 @@ impl Adm {
     }
 
     pub fn control(&self) -> Result<Control> {
-        Ok(Control {
-            socket: BufReader::new(self.socket("control", "jsonrpc-2.0")?),
-            seq: 0,
-        })
+        Ok(Control::from_socket(self.socket("control", "jsonrpc-2.0")?))
     }
 
     pub fn events(&self) -> Result<Events> {
@@ -379,6 +397,13 @@ pub(super) struct Control {
 }
 
 impl Control {
+    pub(super) fn from_socket(socket: Socket) -> Self {
+        Self {
+            socket: BufReader::new(socket),
+            seq: 0,
+        }
+    }
+
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.seq += 1;
         let request = json!({"jsonrpc":"2.0","id":self.seq,"method":method,"params":params});
