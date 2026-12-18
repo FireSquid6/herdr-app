@@ -17,7 +17,7 @@ publish.workspace = true
 
 [features]
 default = []
-browser = ["dep:cef"]
+browser = ["dep:cef", "dep:tempfile"]
 
 [dependencies]
 ghostty-sys = { path = "crates/ghostty-sys" }
@@ -61,6 +61,7 @@ tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", 
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cef = { version = "=156.4.0", default-features = false, features = ["sandbox"], optional = true }
+tempfile = { version = "3", optional = true }
 gpui_linux = { package = "gpui-pre-linux", version = "=0.3.14", features = ["render-to-image"] }
 
 [target.'cfg(unix)'.dependencies]

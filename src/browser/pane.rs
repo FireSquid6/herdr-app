@@ -1,4 +1,5 @@
 mod agents;
+mod files;
 mod home;
 mod remote;
 use super::{bridge::Callbacks, surface::Geometry};
@@ -76,6 +77,8 @@ struct ClipboardOperation {
 }
 pub struct BrowserPane {
     agents: std::collections::HashMap<String,agents::Session>,
+    file_prompt_open: bool,
+    file_notice: Option<(String, bool)>,
     clipboard: Option<ClipboardOperation>,
     clipboard_ready: bool,
     clipboard_busy: bool,
@@ -137,6 +140,7 @@ impl BrowserPane {
         })
         .detach();
         cx.on_blur(&page_focus, window, |this, _, cx| {
+            this.shared.forget_file_gesture();
             this.invalidate_editing();
             this.refresh_chrome(cx);
             if let Some(host) = this.host() {
@@ -171,6 +175,8 @@ impl BrowserPane {
         let page_view = cx.new(|_| crate::browser_chrome::NativePage(owner));
         let view = Self {
             agents: Default::default(),
+            file_prompt_open: false,
+            file_notice: None,
             uploads: 0,
             tabs: options.tabs.clone(),
             inactive: Default::default(),
@@ -273,6 +279,7 @@ impl BrowserPane {
         page.shared.invalidate_editing();
         page.shared.hidden.store(true, Ordering::Release);
         page.shared.closing.store(true, Ordering::Release);
+        page.shared.close_files();
         page.shared.mailbox.close();
         if let Some(browser) = page.browser.filter(|_| !page.shared.closed.load(Ordering::Acquire)) {
             browser.stop_load();
@@ -329,6 +336,7 @@ impl BrowserPane {
             error: std::mem::replace(&mut self.error, next.error),
         };
         self.editing_generation = self.shared.editing_generation.load(Ordering::Acquire);
+        self.file_notice = self.shared.download_notice();
         page
     }
 
@@ -372,6 +380,7 @@ impl BrowserPane {
             }
         }
         if !visible {
+            self.shared.abandon_file_prompt();
             self.invalidate_editing();
             self.shared.mailbox.take();
         }
@@ -405,6 +414,7 @@ impl BrowserPane {
         crate::browser_chrome::remove(&self.options.pane);
         self.shared.hidden.store(true, Ordering::Release);
         self.shared.closing.store(true, Ordering::Release);
+        self.shared.close_files();
         self.shared.mailbox.close();
         if let Ok(mut navigated) = self.shared.navigated.lock() {
             navigated.take();
@@ -430,6 +440,7 @@ impl BrowserPane {
         }
         self.user_takeover(cx);
         self.invalidate_editing();
+        self.shared.abandon_file_prompt();
         // A completed load may still be waiting for the next UI tick.
         if let Ok(mut pending) = self.shared.navigated.lock() { pending.take(); }
         self.home = None;
@@ -456,6 +467,7 @@ impl BrowserPane {
     pub fn back(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.user_takeover(cx);
         self.invalidate_editing();
+        self.shared.abandon_file_prompt();
         self.refresh_chrome(cx);
         self.remote_command("back");
         if let Some(b) = self.live_browser() {
@@ -465,6 +477,7 @@ impl BrowserPane {
     pub fn forward(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.user_takeover(cx);
         self.invalidate_editing();
+        self.shared.abandon_file_prompt();
         self.refresh_chrome(cx);
         self.remote_command("forward");
         if let Some(b) = self.live_browser() {
@@ -481,6 +494,7 @@ impl BrowserPane {
             return;
         }
         self.invalidate_editing();
+        self.shared.abandon_file_prompt();
         self.refresh_chrome(cx);
         self.remote_command("reload");
         if let Some(b) = self.live_browser() {
@@ -589,6 +603,7 @@ impl BrowserPane {
             self.remote_tick(window, cx);
             return;
         }
+        self.tick_files(window, cx);
         let mut changed = false;
         for (id, page) in &mut self.inactive {
             if page.shared.popup_opener.is_some() && page.shared.closed.load(Ordering::Acquire) {
@@ -731,6 +746,7 @@ impl BrowserPane {
                     if this.abandon_clipboard() { this.refresh_chrome(cx); }
                     this.dismiss_context(cx);
                     this.page_focus.focus(window, cx);
+                    this.arm_files(window);
                     if let Some(host) = this.host() {
                         host.set_focus(1);
                         host.send_mouse_click_event(
@@ -831,6 +847,9 @@ impl BrowserPane {
                     .is_some_and(|code| !matches!(code, 16 | 17 | 18 | 91 | 92))
                     || event.keystroke.key_char.as_ref().is_some_and(|text| !text.is_empty());
                 if changes_selection && this.abandon_clipboard() { this.refresh_chrome(cx); }
+                if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    this.arm_files(window);
+                }
                 if let Some(host) = this.host() {
                     if let Some(code) = super::surface::logical_key(&event.keystroke.key) {
                         host.send_key_event(Some(&cef::KeyEvent {
@@ -904,6 +923,7 @@ impl Render for BrowserPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div().track_focus(&self.focus).key_context("Browser").size_full().overflow_hidden().flex().flex_col()
             .when_some(self.agent_bar(cx), |el, bar| el.child(bar))
+            .when_some(self.file_bar(cx), |el, bar| el.child(bar))
             .when_some(self.chrome.clone(), |el, root| el.child(div().flex_1().min_h_0().child(root)))
 
     }

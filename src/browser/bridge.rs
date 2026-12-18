@@ -37,11 +37,13 @@ pub struct Callbacks {
     pub editing_active: AtomicBool,
     pub page_context: Mutex<Option<super::context_menu::PageContext>>,
     pub editing_generation: AtomicU64,
+    pub(super) files: Option<Mutex<super::files::Files>>,
 }
 
 impl Callbacks {
     pub fn page(workspace: Option<String>, hidden: bool, popup_opener: Option<i32>) -> Arc<Self> {
         let mut shared = Self::default();
+        shared.files = workspace.as_ref().map(|_| Mutex::default());
         shared.popup_workspace = workspace;
         shared.popup_opener = popup_opener;
         shared.hidden.store(hidden, Ordering::Release);
@@ -125,6 +127,7 @@ wrap_life_span_handler! {
             tracing::info!("CEF page on_before_close");
             self.shared.invalidate_editing();
             self.shared.closed.store(true, Ordering::Release);
+            self.shared.close_files();
         }
     }
 }
@@ -279,26 +282,6 @@ wrap_permission_handler! {
         }
     }
 }
-// No native dialogs, filesystem uploads, downloads or external protocol launch.
-wrap_dialog_handler! {
-    pub struct Dialogs {}
-    impl DialogHandler {
-        fn on_file_dialog(&self, _browser: Option<&mut Browser>, _mode: FileDialogMode,
-            _title: Option<&CefString>, _path: Option<&CefString>, _filters: Option<&mut CefStringList>,
-            _extensions: Option<&mut CefStringList>, _descriptions: Option<&mut CefStringList>,
-            callback: Option<&mut FileDialogCallback>) -> i32 {
-            if let Some(callback) = callback { callback.cancel(); }
-            1
-        }
-    }
-}
-wrap_download_handler! {
-    pub struct Downloads {}
-    impl DownloadHandler {
-        fn can_download(&self, _browser: Option<&mut Browser>, _url: Option<&CefString>, _method: Option<&CefString>) -> i32 { 0 }
-        fn on_before_download(&self, _browser: Option<&mut Browser>, _item: Option<&mut DownloadItem>, _name: Option<&CefString>, _callback: Option<&mut BeforeDownloadCallback>) -> i32 { 1 }
-    }
-}
 wrap_resource_request_handler! {
     pub struct Resources { shared: Arc<Callbacks> }
     impl ResourceRequestHandler {
@@ -319,7 +302,10 @@ wrap_request_handler! {
             } else {
                 super::policy::allowed_navigation(&url)
             };
-            if allowed { self.shared.invalidate_editing(); }
+            if allowed {
+                self.shared.invalidate_editing();
+                self.shared.invalidate_upload();
+            }
             tracing::info!(allowed, origin = %super::policy::diagnostic_origin(&url), "CEF before-browse policy");
             i32::from(!allowed)
         }
@@ -371,9 +357,18 @@ wrap_context_menu_handler! {
 wrap_frame_handler! {
     pub struct Frames { shared: Arc<Callbacks> }
     impl FrameHandler {
-        fn on_frame_detached(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>) { self.shared.invalidate_editing(); }
-        fn on_frame_destroyed(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>) { self.shared.invalidate_editing(); }
-        fn on_main_frame_changed(&self, _browser: Option<&mut Browser>, _old: Option<&mut Frame>, _new: Option<&mut Frame>) { self.shared.invalidate_editing(); }
+        fn on_frame_detached(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>) {
+            self.shared.invalidate_editing();
+            self.shared.invalidate_upload();
+        }
+        fn on_frame_destroyed(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>) {
+            self.shared.invalidate_editing();
+            self.shared.invalidate_upload();
+        }
+        fn on_main_frame_changed(&self, _browser: Option<&mut Browser>, _old: Option<&mut Frame>, _new: Option<&mut Frame>) {
+            self.shared.invalidate_editing();
+            self.shared.invalidate_upload();
+        }
     }
 }
 wrap_client! {
@@ -465,8 +460,8 @@ fn page_client(shared: Arc<Callbacks>, opener: Option<(i32, i32)>) -> Client {
         Lifetime::new(shared.clone(), opener),
         Navigation::new(shared.clone()),
         Permissions::new(),
-        Dialogs::new(),
-        Downloads::new(),
+        super::files::Dialogs::new(shared.clone()),
+        super::files::Downloads::new(shared.clone()),
         Requests::new(shared.clone()),
         ContextMenus::new(shared.clone()),
         Frames::new(shared),

@@ -561,9 +561,11 @@ impl BrowserPane {
         request["origin"] = json!(origin);
         request["origin_epoch"] = json!(session.epoch);
         let (browser, viewer) = if tab == self.tabs.selected {
+            self.shared.abandon_file_prompt();
             (&self.browser, &mut self.viewer)
         } else {
             let page = self.inactive.get_mut(tab).context("Tab closed")?;
+            page.shared.abandon_file_prompt();
             (&page.browser, &mut page.viewer)
         };
         let mut pending = Pending {

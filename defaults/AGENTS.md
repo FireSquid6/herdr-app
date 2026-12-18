@@ -911,6 +911,12 @@ The main ones:
   moves the selected or named local tab to a different pane in the same workspace,
   without reloading. It focuses the destination, closes an empty source pane, and
   revokes the moved tab's automation grants. Private and remote panes are excluded.
+  A human click or keyboard activation in a local page can open the system file
+  chooser for uploads from the GUI machine. Local downloads require a Save File
+  choice; progress and Cancel download appear on the source tab. Downloads never
+  replace existing files. Closing the source tab cancels unfinished transfers.
+  Neither paired nor SSH browser workers can use these choosers; this does not
+  change separately approved agent uploads.
   The global `browser_chrome` mod owns the horizontal title/favicon/loading/close/+
   strip; drag between tabs to reorder. Tabs shrink to a minimum then scroll.
   `browserState(pane)` / `BrowserPage(pane)` describe/render the selected tab;

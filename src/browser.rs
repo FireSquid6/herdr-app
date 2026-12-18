@@ -7,6 +7,7 @@ mod clipboard_shuttle;
 pub(crate) mod codec;
 mod context_menu;
 mod favicon;
+mod files;
 mod pane;
 mod policy;
 mod popup;
@@ -370,6 +371,7 @@ impl Runtime {
             if let Some(state) = state {
                 for page in &state.pages {
                     page.shared.closing.store(true, Ordering::Release);
+                    page.shared.close_files();
                     page.shared.mailbox.close();
                     if let Some(host) = page.browser.host() {
                         host.close_browser(1);

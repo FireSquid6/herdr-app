@@ -3743,6 +3743,7 @@ dependencies = [
  "skrifa 0.44.0",
  "smallvec",
  "swash",
+ "tempfile",
  "tiny-skia",
  "tracing",
  "tracing-subscriber",
