@@ -27,6 +27,12 @@ The app exposes a local control socket in its home so agents can inspect and dri
 Treat access to that home as access to the window and its commands.
 Remote connections use SSH through the core.
 
+## Browser certificate trust
+
+Herdr blocks invalid HTTPS certificates, including for local development.
+See [Browser TLS trust](browser-tls-trust.md) for how trust works in local and
+remote browser panes.
+
 ## Updates and signing
 
 Installed releases check the Herdr release service, download an update, and check its SHA-256 checksum against the release manifest before unpacking it.
