@@ -420,6 +420,7 @@ impl BrowserPane {
             }
         }
         if !visible {
+            if let Some(viewer) = &self.viewer { viewer.hide(); }
             self.shared.abandon_file_prompt();
             self.close_devtools(window, cx);
             self.clear_accessibility(cx);

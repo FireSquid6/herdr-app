@@ -945,7 +945,7 @@ The main ones:
   layout, selection and saved URLs stay; live history, forms and agent attachments
   do not. This is not a CLI or browser-agent operation. Other workspaces, legacy
   Chrome data and temporary profiles are not cleared. Remote tabs use temporary
-  profiles on their paired or opted-in SSH machine and cannot be cleared here.
+  profiles in isolated local processes and cannot be cleared here.
   Clearing requires a profile approved for this local core. If cleanup is
   interrupted after retirement, use the same menu item to finish it.
   `browser.navigate {url, pane?}` accepts an HTTP(S) address or search terms;
@@ -1006,14 +1006,13 @@ The main ones:
   Address menus retain the exact editor focus and UTF-16 selection; a changed
   address value/selection dismisses the menu rather than editing a stale range.
   Browser panes use normal pane focus, split, swap, zoom and close, and cannot
-  move across spaces. Paired and registered SSH panes stream H.264 from CEF on
-  the remote machine. SSH requires a destination core started with
-  `HERDR_BROWSER_SSH=1` and a configured worker. Localhost discovery runs there.
-  No remote page clipboard, shared cookies or local network fallback.
-  Invalid HTTPS certificates are blocked, including on loopback. Fix the server
-  certificate or explicitly trust your own development certificate in the
-  environment running CEF; for remote panes that is the named destination, not
-  the viewer. Herdr has no certificate bypass. HTTP loopback is unchanged.
+  move across spaces. Browser rendering and HTTPS validation always run locally.
+  Paired and registered SSH spaces route TCP, DNS and localhost discovery through
+  the selected workspace machine. Its Core must opt in with `HERDR_BROWSER_TUNNEL=1`
+  and, for SSH, `HERDR_BROWSER_SSH=1`. Only enable for clients trusted with
+  destination TCP access. No UDP, remote page clipboard, shared cookies or local
+  network fallback. Invalid certificates are blocked even on loopback. Fix the
+  server certificate; Herdr has no certificate bypass. HTTP loopback is unchanged.
   Builds without browser support preserve saved panes and show
   an explanatory placeholder; new native pages/navigation report unavailable, but restored tab selection, reordering and closing remain available.
   Legacy content `{ "url": "https://example.com" }` remains readable. Tabbed

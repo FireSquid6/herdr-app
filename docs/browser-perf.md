@@ -1,5 +1,10 @@
 # Browser performance baseline (#22) and prototype gate (#23)
 
+**Historical results.** The remote runs below used the old H.264 path. The
+current viewer runs CEF locally with a TCP tunnel; the codec, remote worker
+launcher and video-specific counters are gone. Use the original revision for
+comparisons. These measurements do not describe current tunnel performance.
+
 ## Reproduce the workload
 
 Use a non-root Linux machine, an owned ADM session (native Wayland), and private

@@ -1,5 +1,5 @@
 use super::{BrowserEvent, BrowserOptions, BrowserPane, key_modifiers};
-use crate::{browser::codec::Decoder, hc::Core};
+use crate::hc::Core;
 use anyhow::{Result, anyhow, ensure};
 use gpui::{Context, Keystroke, MouseButton, Pixels, Point, Window};
 use serde_json::{Value, json};
@@ -7,6 +7,8 @@ use std::{
     io::Read,
     sync::{Arc, mpsc},
 };
+
+mod sandbox;
 
 #[derive(Clone)]
 pub(super) struct Route {
@@ -24,13 +26,15 @@ impl Route {
             return Err(anyhow!("Remote browser route unavailable"));
         };
         ensure!(!machine.id.trim().is_empty(), "Missing remote machine ID");
-        if machine.ssh {
-            ensure!(
-                core.hello["features"].as_array().is_some_and(|features|
-                    features.iter().any(|feature| feature == "browser_ssh_routing_v1")),
-                "The local Core lacks SSH Browser routing. Run a matching browser-enabled fork build."
-            );
-        }
+        let supports = |name: &str| {
+            core.hello["features"]
+                .as_array()
+                .is_some_and(|features| features.iter().any(|feature| feature == name))
+        };
+        ensure!(
+            supports("browser_tcp_v1") && (!machine.ssh || supports("browser_ssh_routing_v1")),
+            "The local Core lacks browser TCP routing. Start a matching fork build."
+        );
         Ok(Self {
             core: core.clone(),
             machine: machine.clone(),
@@ -42,43 +46,43 @@ impl Route {
         if self.machine.ssh {
             params["transport"] = "ssh".into();
         }
-        let started = crate::browser::perf::start();
         let response = self.core.call_timeout(
             "browser.exchange",
             params,
             std::time::Duration::from_secs(20),
-        );
-        if let Some(started) = started {
-            let bytes = response.as_ref().ok().and_then(|reply| reply["h264"].as_str());
-            crate::browser::perf::record(started, "exchange", format_args!(
-                "ssh={} base64_bytes={} ok={}",
-                u8::from(self.machine.ssh), bytes.map_or(0, str::len), u8::from(response.is_ok()),
-            ));
-        }
-        let response = response?;
+        )?;
         if let Some(error) = response["error"].as_str().filter(|s| !s.is_empty()) {
             return Err(anyhow!("{error}"));
         }
         Ok(response)
     }
 
-    fn close(&self, session: &str) {
-        if let Err(error) = self.exchange(session, json!({"op":"close","width":800,"height":600})) {
-            tracing::warn!(%error, "remote browser close failed");
+    fn session<T>(&self, listeners: bool, run: impl FnOnce(&str, Value) -> Result<T>) -> Result<T> {
+        let session = session_id()?;
+        let mut open = json!({"op":"open", "protocol":"tcp-v1"});
+        if listeners {
+            open["listeners"] = true.into();
         }
+        let result = self.exchange(&session, open).and_then(|reply| {
+            ensure!(
+                reply["protocol"] == "tcp-v1",
+                "Destination does not support browser TCP forwarding"
+            );
+            run(&session, reply)
+        });
+        if let Err(error) = self.exchange(&session, json!({"op":"close"})) {
+            tracing::warn!(%error, "browser tunnel close failed");
+        }
+        result
     }
 
     pub(super) fn listeners(&self) -> Result<String> {
-        let session = session_id()?;
-        let response = self.exchange(
-            &session,
-            json!({"op":"open","width":800,"height":600,"url":"about:blank"}),
-        );
-        self.close(&session);
-        response?["listeners"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| anyhow!("No remote listener list"))
+        self.session(true, |_, reply| {
+            reply["listeners"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| anyhow!("No remote listener list"))
+        })
     }
 }
 
@@ -98,7 +102,8 @@ struct Update {
     url: String,
     width: u32,
     height: u32,
-    h264: Option<String>,
+    #[serde(default, rename = "pixels")]
+    byte_count: usize,
     page_error: Option<String>,
     #[serde(default)]
     certificate_error: bool,
@@ -113,11 +118,11 @@ struct Update {
 }
 
 impl Update {
-    fn decode(
-        reply: Value,
-        decoder: &mut Option<((u32, u32), Decoder)>,
-        destination: &str,
-    ) -> Result<Self> {
+    fn decode(reply: Value, frames: &mut impl Read, destination: &str) -> Result<Self> {
+        ensure!(
+            reply.get("h264").is_none(),
+            "Unexpected legacy browser video"
+        );
         let mut update: Self = serde_json::from_value(reply)?;
         let size = (update.width, update.height);
         ensure!(
@@ -131,17 +136,15 @@ impl Update {
         if update.certificate_error
             && let Some(error) = &mut update.page_error
         {
-            *error = format!("Remote browser on {destination}: {error}");
+            *error = format!("Via {destination} (TLS checked locally): {error}");
         }
-        if let Some(data) = update.h264.take() {
-            if !matches!(decoder, Some((current, _)) if *current == size) {
-                *decoder = Some((size, Decoder::new(update.width, update.height)?));
-            }
-            let started = crate::browser::perf::start();
-            let pixels = decoder.as_mut().unwrap().1.decode(&data)?;
-            if let Some(started) = started {
-                crate::browser::perf::record(started, "decode", format_args!("bytes={}", pixels.len()));
-            }
+        if update.byte_count != 0 {
+            ensure!(
+                !update.certificate_error && update.byte_count == (size.0 * size.1 * 4) as usize,
+                "Invalid local browser frame length"
+            );
+            let mut pixels = vec![0; update.byte_count];
+            frames.read_exact(&mut pixels)?;
             update.pixels = Some(pixels);
         }
         Ok(update)
@@ -162,10 +165,16 @@ struct Automation {
     reply: mpsc::Sender<Value>,
 }
 
-// Each tab owns one worker. Dropping its sender queues close *after* any in-flight RPC.
+enum Local {
+    Request(Value),
+    Hide,
+    Stop,
+}
+
+// The view and the network pump can both end a tab, including while it is hidden.
 pub(super) struct Viewer {
     pub(super) origin_epoch: u64,
-    requests: mpsc::Sender<Value>,
+    requests: Arc<mpsc::Sender<Local>>,
     replies: mpsc::Receiver<Result<Update>>,
     events: Vec<Value>,
     automation: Option<Automation>,
@@ -173,41 +182,43 @@ pub(super) struct Viewer {
 
 impl Viewer {
     fn open(route: Route, url: &str, width: u32, height: u32) -> Result<Self> {
-        let session = session_id()?;
-        let (requests, incoming) = mpsc::channel::<Value>();
+        let (requests, incoming) = mpsc::channel();
+        let requests = Arc::new(requests);
+        let owner = Arc::downgrade(&requests);
+        requests.send(Local::Request(
+            json!({"op":"open","width":width,"height":height,"url":url}),
+        ))?;
         let (send, replies) = mpsc::channel();
         std::thread::Builder::new()
-            .name("remote-browser".into())
+            .name("routed-browser".into())
             .spawn(move || {
-                let mut decoder = None;
-                loop {
-                    // Lease and cancellation polls never consume a slot in the frame pipeline.
-                    let (request, maintenance) =
-                        match incoming.recv_timeout(std::time::Duration::from_secs(20)) {
-                            Ok(request) => {
-                                let cancel = request["automation"] == "cancel";
-                                (request, cancel)
-                            }
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                            Err(mpsc::RecvTimeoutError::Timeout) => (
-                                json!({"op":"poll","width":width,"height":height,"hidden":true}),
-                                true,
-                            ),
-                        };
-                    let reply = route.exchange(&session, request);
-                    if maintenance && reply.is_ok() {
-                        continue;
+                let result = route.session(false, |session, _| {
+                    // The user may have closed or reassigned the tab during the handshake.
+                    if owner.strong_count() == 0 {
+                        return Ok(());
                     }
-                    let update = reply
-                        .and_then(|reply| Update::decode(reply, &mut decoder, &route.machine.id));
-                    let failed = update.is_err();
-                    if send.send(update).is_err() || failed {
-                        break;
-                    }
+                    let (page, network) = sandbox::Page::launch()?;
+                    let route = &route;
+                    let errors = send.clone();
+                    let stop = owner.clone();
+                    std::thread::scope(|scope| -> Result<()> {
+                        std::thread::Builder::new()
+                            .name("browser-tcp".into())
+                            .spawn_scoped(scope, move || {
+                                if let Err(error) = sandbox::relay(route, session, network)
+                                    && let Some(stop) = stop.upgrade()
+                                {
+                                    let _ = errors.send(Err(error));
+                                    let _ = stop.send(Local::Stop);
+                                }
+                            })?;
+                        page.serve(&route.machine.id, incoming, owner, &send)
+                    })
+                });
+                if let Err(error) = result {
+                    let _ = send.send(Err(error));
                 }
-                route.close(&session);
             })?;
-        requests.send(json!({"op":"open","width":width,"height":height,"url":url}))?;
         Ok(Self {
             origin_epoch: 0,
             requests,
@@ -215,6 +226,10 @@ impl Viewer {
             events: Vec::new(),
             automation: None,
         })
+    }
+
+    pub(super) fn hide(&self) {
+        let _ = self.requests.send(Local::Hide);
     }
 
     pub(super) fn event(&mut self, event: Value) {
@@ -243,9 +258,9 @@ impl Viewer {
     pub(super) fn cancel_automation(&mut self) {
         self.finish(json!({"error":"Remote automation cancelled"}));
         // Revoking the last hidden grant also stops background ticks.
-        let _ = self
-            .requests
-            .send(json!({"op":"poll","width":2,"height":2,"hidden":true,"automation":"cancel"}));
+        let _ = self.requests.send(Local::Request(
+            json!({"op":"poll","width":2,"height":2,"hidden":true,"automation":"cancel"}),
+        ));
     }
 
     fn finish(&mut self, result: Value) {
@@ -258,7 +273,9 @@ impl Viewer {
         if self.automation.is_none() {
             return Ok(None);
         }
-        Ok(self.poll(None)?.filter(|update| !update.certificate_error)
+        Ok(self
+            .poll(None)?
+            .filter(|update| !update.certificate_error)
             .map(|update| (update.url, update.title)))
     }
 
@@ -274,7 +291,9 @@ impl Viewer {
         let mut update = match self.replies.try_recv() {
             Ok(reply) => reply?,
             Err(mpsc::TryRecvError::Empty) => return Ok(None),
-            Err(mpsc::TryRecvError::Disconnected) => return Err(anyhow!("Remote viewer stopped")),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                return Err(anyhow!("Workspace tunnel stopped"));
+            }
         };
         self.origin_epoch = update.origin_epoch;
         if self
@@ -286,7 +305,7 @@ impl Viewer {
             self.finish(if update.automation.is_object() {
                 update.automation.take()
             } else {
-                json!({"error":"Remote worker did not acknowledge automation"})
+                json!({"error":"Local browser worker did not acknowledge automation"})
             });
         }
         let (width, height) = size.unwrap_or((update.width, update.height));
@@ -300,14 +319,15 @@ impl Viewer {
                 Value::Array(self.events.drain(..self.events.len().min(256)).collect());
         }
         self.requests
-            .send(poll)
-            .map_err(|_| anyhow!("Remote viewer stopped"))?;
+            .send(Local::Request(poll))
+            .map_err(|_| anyhow!("Workspace tunnel stopped"))?;
         Ok((!navigating).then_some(update))
     }
 }
 
 impl Drop for Viewer {
     fn drop(&mut self) {
+        let _ = self.requests.send(Local::Stop);
         self.finish(json!({"error":"Remote browser closed"}));
     }
 }
@@ -470,12 +490,12 @@ impl BrowserPane {
 mod tests {
     use super::*;
 
-    fn test_viewer() -> (Viewer, mpsc::Receiver<Value>, mpsc::Sender<Result<Update>>) {
+    fn test_viewer() -> (Viewer, mpsc::Receiver<Local>, mpsc::Sender<Result<Update>>) {
         let (requests, polls) = mpsc::channel();
         let (send, replies) = mpsc::channel();
         let viewer = Viewer {
             origin_epoch: 1,
-            requests,
+            requests: Arc::new(requests),
             replies,
             events: vec![],
             automation: None,
@@ -483,19 +503,51 @@ mod tests {
         (viewer, polls, send)
     }
 
+    fn request(polls: &mpsc::Receiver<Local>) -> Result<Value> {
+        let Local::Request(value) = polls.try_recv()? else {
+            anyhow::bail!("expected page request")
+        };
+        Ok(value)
+    }
+
     #[test]
-    fn tls_error_names_routed_machine_and_older_replies_still_decode() -> Result<()> {
+    fn hidden_viewer_suspends_paints_and_drop_ends_the_tunnel() {
+        let (viewer, polls, _) = test_viewer();
+        viewer.hide();
+        assert!(matches!(polls.try_recv(), Ok(Local::Hide)));
+        drop(viewer);
+        assert!(matches!(polls.try_recv(), Ok(Local::Stop)));
+    }
+
+    #[test]
+    fn local_frames_are_bounded_and_never_video() -> Result<()> {
+        let mut reply =
+            json!({"title":"page","url":"http://localhost/", "width":2, "height":2, "pixels":16});
+        let mut bytes = &[4; 16][..];
+        let page = Update::decode(reply.clone(), &mut bytes, "peer")?;
+        assert_eq!(page.pixels, Some(vec![4; 16]));
+        assert!(Update::decode(reply.clone(), &mut bytes, "peer").is_err());
+        reply["pixels"] = 17.into();
+        assert!(Update::decode(reply.clone(), &mut &[4; 17][..], "peer").is_err());
+        reply["pixels"] = 0.into();
+        reply["h264"] = "legacy".into();
+        assert!(Update::decode(reply, &mut bytes, "peer").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn tls_error_names_routed_machine_and_local_validation() -> Result<()> {
         let mut reply = json!({
             "title":"", "url":"https://localhost/", "width":800, "height":600,
             "page_error":"HTTPS blocked"
         });
-        let old = Update::decode(reply.clone(), &mut None, "dev-worker")?;
+        let old = Update::decode(reply.clone(), &mut std::io::empty(), "dev-worker")?;
         assert_eq!(old.page_error.as_deref(), Some("HTTPS blocked"));
         reply["certificate_error"] = json!(true);
-        let new = Update::decode(reply, &mut None, "dev-worker")?;
+        let new = Update::decode(reply, &mut std::io::empty(), "dev-worker")?;
         assert_eq!(
             new.page_error.as_deref(),
-            Some("Remote browser on dev-worker: HTTPS blocked")
+            Some("Via dev-worker (TLS checked locally): HTTPS blocked")
         );
         Ok(())
     }
@@ -524,22 +576,22 @@ mod tests {
             viewer.background()?,
             Some(("https://example.org".into(), "Page".into()))
         );
-        let start = polls.try_recv()?;
+        let start = request(&polls)?;
         assert_eq!(start["hidden"], true);
         assert_eq!(start["automation"], command);
 
         update(json!("pending"));
         viewer.background()?;
-        let poll = polls.try_recv()?;
+        let poll = request(&polls)?;
         assert_eq!(poll["automation"], "poll");
 
         viewer.cancel_automation();
-        assert_eq!(polls.try_recv()?["automation"], "cancel");
+        assert_eq!(request(&polls)?["automation"], "cancel");
         assert!(results.try_recv()?["error"].is_string());
         viewer.automate(command.clone(), reply.clone())?;
         update(json!({"stale":true}));
         viewer.background()?;
-        let replacement = polls.try_recv()?;
+        let replacement = request(&polls)?;
         assert_eq!(replacement["automation"], command);
         assert!(results.try_recv().is_err());
 
@@ -575,8 +627,8 @@ mod tests {
             .unwrap();
             viewer.poll(Some((800, 600)))?;
         }
-        assert_eq!(polls.try_recv()?["automation"], command);
-        assert!(polls.try_recv()?.get("automation").is_none());
+        assert_eq!(request(&polls)?["automation"], command);
+        assert!(request(&polls)?.get("automation").is_none());
         assert!(results.try_recv()?["error"].is_string());
 
         viewer.automate(command, reply)?;
@@ -588,20 +640,18 @@ mod tests {
     #[gpui::test]
     fn tabs_open_only_when_visible_and_close_independently(cx: &mut gpui::TestAppContext) {
         use gpui::{px, size};
-        use std::time::Duration;
         cx.update(herdr_shell::init);
         let runtime = herdr_shell::ShellRuntime::new_isolated_with_components(
             crate::browser_chrome::components(),
         )
         .unwrap();
         let (send, calls) = mpsc::channel();
-        let core = crate::hc::with_test_rpc(move |rpc| {
-            let params = &rpc["params"];
-            send.send(params.clone()).unwrap();
-            Some(Ok(
-                json!({"url":params["request"]["url"],"title":"Page","width":1920,"height":1080}),
-            ))
+        let mut core = crate::hc::with_test_rpc(move |rpc| {
+            send.send(rpc["params"].clone()).unwrap();
+            // A legacy peer must not cause a browser launch or receive page metadata.
+            Some(Ok(json!({"title":"Page","width":1920,"height":1080})))
         });
+        Arc::get_mut(&mut core).unwrap().hello = json!({"features":["browser_tcp_v1"]});
         let options = BrowserOptions {
             workspace: "remote".into(),
             pane: "viewer".into(),
@@ -610,12 +660,14 @@ mod tests {
             profile_root: Default::default(),
             remote: true,
             remote_core: Some(core),
-            remote_machine: Some(crate::mirror_sync::BrowserDestination { id: "peer".into(), ssh: false }),
+            remote_machine: Some(crate::mirror_sync::BrowserDestination {
+                id: "peer".into(),
+                ssh: false,
+            }),
         };
         let (view, cx) =
             cx.add_window_view(|window, cx| BrowserPane::new(options, runtime, window, cx));
         view.update_in(cx, |pane, window, cx| {
-            let next = || calls.recv_timeout(Duration::from_secs(3)).unwrap();
             let mut sessions = Vec::new();
             for id in ["initial", "second"] {
                 if id == "second" {
@@ -629,23 +681,17 @@ mod tests {
                 assert!(pane.viewer.is_none());
                 pane.set_visible(true, window, cx);
                 pane.tick(window, cx);
-                let open = next();
+                let open = calls.recv().unwrap();
                 assert_eq!(open["on"], "peer");
-                assert_eq!(
-                    open["request"],
-                    json!({"op":"open","url":pane.current_url(),"width":1920,"height":1080})
-                );
+                assert_eq!(open["request"], json!({"op":"open","protocol":"tcp-v1"}));
                 assert!(pane.browser.is_none());
                 sessions.push(open["session"].clone());
+                let close = calls.recv().unwrap();
+                assert_eq!(close["request"]["op"], "close");
+                assert_eq!(close["session"], open["session"]);
             }
             assert_ne!(sessions[0], sessions[1]);
             pane.close(window, cx);
-            for _ in 0..2 {
-                let close = next();
-                assert_eq!(close["request"]["op"], "close");
-                sessions.retain(|id| *id != close["session"]);
-            }
-            assert!(sessions.is_empty());
         });
     }
 
@@ -658,7 +704,10 @@ mod tests {
         });
         let route = Route {
             core,
-            machine: crate::mirror_sync::BrowserDestination { id: "machine-id".into(), ssh: true },
+            machine: crate::mirror_sync::BrowserDestination {
+                id: "machine-id".into(),
+                ssh: true,
+            },
         };
         let mut last = String::new();
         for _ in 0..2 {
@@ -685,7 +734,10 @@ mod tests {
             assert_eq!(params["on"], "machine-id");
             assert_eq!(params["transport"], "ssh");
             assert_eq!(params["request"]["op"], "open");
-            assert_eq!(params["request"]["url"], "about:blank");
+            assert_eq!(
+                params["request"],
+                json!({"op":"open","protocol":"tcp-v1","listeners":true})
+            );
             assert_eq!(close["params"]["session"], session);
             assert_eq!(close["params"]["request"]["op"], "close");
         }

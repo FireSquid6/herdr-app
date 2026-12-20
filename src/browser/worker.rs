@@ -1,5 +1,5 @@
-//! Single-page, newline-delimited remote browser. Only the main thread touches CEF.
-use super::{BrowserOptions, automation::Engine, bridge, codec::Encoder, surface};
+//! Single-page browser worker. Only the main thread touches CEF.
+use super::{BrowserOptions, automation::Engine, bridge, surface};
 use anyhow::{Context, Result, ensure};
 use cef::{ImplBrowser, ImplBrowserHost, ImplFrame};
 use serde::Deserialize;
@@ -9,15 +9,13 @@ use std::{
     io::{self, BufRead, Read, Write},
     os::unix::fs::DirBuilderExt,
     path::PathBuf,
-    process::{Command, Stdio},
     sync::{Arc, atomic::Ordering, mpsc},
     time::{Duration, Instant},
 };
 
 const TICK: Duration = Duration::from_millis(10);
 const MAX_REQUEST: usize = 256 * 1024;
-const MAX_H264: usize = 4 * 1024 * 1024;
-const MAX_REPLY: usize = MAX_H264 + MAX_REQUEST;
+const MAX_REPLY: usize = 4 * 1024 * 1024 + MAX_REQUEST;
 
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -181,28 +179,6 @@ fn read_request(reader: &mut impl BufRead) -> io::Result<Option<Result<Request>>
     Ok(Some(parse(&line)))
 }
 
-fn listeners() -> Result<Value> {
-    let mut child = Command::new("ss")
-        .args(["-H", "-ltnp"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut bytes = Vec::new();
-    const LIMIT: u64 = 256 * 1024;
-    let read = child
-        .stdout
-        .take()
-        .unwrap()
-        .take(LIMIT)
-        .read_to_end(&mut bytes);
-    let status = child.wait()?;
-    ensure!(
-        read? == LIMIT as usize || status.success(),
-        "cannot read TCP listeners"
-    );
-    Ok(json!({"listeners": String::from_utf8_lossy(&bytes)}))
-}
-
 struct Profile(PathBuf);
 impl Profile {
     fn new() -> Result<Self> {
@@ -238,9 +214,40 @@ fn automation_result(response: &mut Value, result: Result<Value>) {
         Ok(value) => json!({"value":value}),
         Err(error) => json!({"error":error.to_string()}),
     };
-    // Core includes the trailing newline in its reply limit.
+    // The metadata limit includes its trailing newline, not paint bytes.
     if !serde_json::to_vec(response).is_ok_and(|bytes| bytes.len() < MAX_REPLY) {
         response["automation"] = json!({"error":"Remote automation result too large"});
+    }
+}
+
+struct Reply {
+    metadata: Value,
+    pixels: Option<Arc<Vec<u8>>>,
+}
+
+impl From<Value> for Reply {
+    fn from(metadata: Value) -> Self {
+        Self {
+            metadata,
+            pixels: None,
+        }
+    }
+}
+
+impl Reply {
+    fn write(mut self, output: &mut impl Write) -> Result<()> {
+        if let Some(pixels) = &self.pixels {
+            self.metadata["pixels"] = json!(pixels.len());
+        }
+        let metadata = serde_json::to_vec(&self.metadata)?;
+        ensure!(metadata.len() < MAX_REPLY, "browser reply too large");
+        output.write_all(&metadata)?;
+        output.write_all(b"\n")?;
+        if let Some(pixels) = self.pixels {
+            output.write_all(&pixels)?;
+        }
+        output.flush()?;
+        Ok(())
     }
 }
 
@@ -250,8 +257,7 @@ struct Page {
     shared: Arc<bridge::Callbacks>,
     url: String,
     size: (u32, u32),
-    encoder: Encoder,
-    previous: Vec<u8>,
+    previous: Option<Arc<Vec<u8>>>,
     // Drop CEF handles before shutdown, and shut down before removing the profile.
     _runtime: super::Runtime,
     _profile: Profile,
@@ -297,14 +303,13 @@ impl Page {
             shared,
             url: url.into(),
             size: (request.width, request.height),
-            encoder: Encoder::new(request.width, request.height)?,
-            previous: Vec::new(),
+            previous: None,
             _runtime: runtime,
             _profile: profile,
         })
     }
 
-    fn update(&mut self, request: Request) -> Result<Value> {
+    fn update(&mut self, request: Request) -> Result<Reply> {
         ensure!(
             !self.shared.closed.load(Ordering::Acquire),
             "browser closed"
@@ -316,18 +321,17 @@ impl Page {
             .is_some_and(|action| action == "cancel")
         {
             self.automation = None;
-            return Ok(self.metadata());
+            return Ok(self.metadata().into());
         }
         if request.hidden != self.shared.hidden.swap(request.hidden, Ordering::AcqRel) {
             host.was_hidden(i32::from(request.hidden));
             host.set_focus(i32::from(!request.hidden));
-            self.previous.clear();
+            self.previous = None;
         }
         let size = (request.width, request.height);
         if !request.hidden && size != self.size {
-            self.encoder = Encoder::new(request.width, request.height)?;
             self.size = size;
-            self.previous.clear();
+            self.previous = None;
             *self.shared.geometry.lock().unwrap() = request.geometry();
             host.notify_screen_info_changed();
             host.was_resized();
@@ -348,28 +352,27 @@ impl Page {
         let mut response = self.metadata();
         match result.map(Result::transpose) {
             Some(Some(result)) => {
-                // Leave the latest paint queued; the result can use the entire reply budget.
+                // Keep completed automation replies separate from paint payloads.
                 automation_result(&mut response, result);
-                return Ok(response);
+                return Ok(response.into());
             }
             Some(None) => response["automation"] = json!("pending"),
             None => {}
         }
-        if !request.hidden
+        let mut reply = Reply::from(response);
+        if self.shared.certificate_blocked() {
+            drop(self.shared.mailbox.take());
+            self.previous = None;
+        } else if !request.hidden
             && let Some(frame) = self.shared.mailbox.take()
             && (frame.width, frame.height) == size
-            && frame.bgra != self.previous
+            && self.previous.as_deref() != Some(&frame.bgra)
         {
-            let started = super::perf::start();
-            let h264 = self.encoder.encode(&frame.bgra)?;
-            ensure!(h264.len() <= MAX_H264, "video packet too large");
-            if let Some(started) = started {
-                super::perf::record(started, "encode", format_args!("base64_bytes={}", h264.len()));
-            }
-            response["h264"] = Value::String(h264);
-            self.previous = frame.bgra;
+            let pixels = Arc::new(frame.bgra);
+            self.previous = Some(pixels.clone());
+            reply.pixels = Some(pixels);
         }
-        Ok(response)
+        Ok(reply)
     }
 
     // Never authorize against self.url: it can still name the last safe page.
@@ -534,6 +537,10 @@ impl Request {
 }
 
 pub(crate) fn run() -> Result<()> {
+    ensure!(
+        std::env::var_os("HERDR_BROWSER_LOCAL_RENDER").is_some_and(|value| value == "1"),
+        "browser worker requires HERDR_BROWSER_LOCAL_RENDER=1"
+    );
     super::safe_environment()?;
     // Keep pumping during idle periods and partial lines, with no request backlog.
     let (sender, receiver) = mpsc::sync_channel(0);
@@ -572,15 +579,13 @@ pub(crate) fn run() -> Result<()> {
                         // The parent may terminate us as soon as it reads the reply.
                         return Ok(page
                             .take()
-                            .map_or_else(|| json!({}), |page| page.metadata()));
+                            .map_or_else(|| json!({}), |page| page.metadata())
+                            .into());
                     }
                     Op::Open => {
                         ensure!(!opened, "browser already opened");
                         let url = request.url.as_deref().context("missing browser URL")?;
                         opened = true;
-                        if url == "about:blank" {
-                            return listeners();
-                        }
                         page = Some(Page::open(&request, url)?);
                     }
                     Op::Poll => {}
@@ -590,11 +595,9 @@ pub(crate) fn run() -> Result<()> {
             .unwrap_or_else(|error| {
                 let mut response = page.as_ref().map_or_else(|| json!({}), Page::metadata);
                 response["error"] = Value::String(error.to_string());
-                response
+                response.into()
             });
-        serde_json::to_writer(&mut output, &response)?;
-        output.write_all(b"\n")?;
-        output.flush()?;
+        response.write(&mut output)?;
         if close {
             break;
         }
@@ -673,6 +676,42 @@ mod tests {
         assert!(reply["automation"]["error"].is_string());
         assert!(reply.get("error").is_none());
         assert_eq!(reply["title"], "page");
+    }
+
+    #[test]
+    fn local_paint_is_raw_and_exactly_framed() -> Result<()> {
+        let bgra = [0, b'\n', 255, b'{'].repeat(4);
+        let metadata = json!({"width":2,"height":2,"title":"line\nbreak"});
+        let painted = Reply {
+            metadata: metadata.clone(),
+            pixels: Some(Arc::new(bgra.clone())),
+        };
+        let mut output = Vec::new();
+        painted.write(&mut output)?;
+        Reply::from(metadata.clone()).write(&mut output)?;
+
+        let mut input = output.as_slice();
+        let mut line = String::new();
+        input.read_line(&mut line)?;
+        let mut expected = metadata.clone();
+        expected["pixels"] = json!(bgra.len());
+        assert_eq!(serde_json::from_str::<Value>(&line)?, expected);
+        let mut pixels = vec![0; bgra.len()];
+        input.read_exact(&mut pixels)?;
+        assert_eq!(pixels, bgra);
+        line.clear();
+        input.read_line(&mut line)?;
+        assert_eq!(serde_json::from_str::<Value>(&line)?, metadata);
+        assert!(input.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_metadata_is_rejected_before_writing() {
+        let mut output = Vec::new();
+        let reply = Reply::from(json!({"title":"x".repeat(MAX_REPLY)}));
+        assert!(reply.write(&mut output).is_err());
+        assert!(output.is_empty());
     }
 
     #[test]

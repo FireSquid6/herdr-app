@@ -20,8 +20,8 @@ normal browser policy and sandboxing; an AT action is not an agent grant.
 
 ## Limits
 
-- Local page content only. Paired and opt-in SSH browser routes are unchanged;
-  their trusted chrome is accessible but their streamed pages are not.
+- Local workspace page content only. Paired and SSH tabs expose trusted chrome
+  but not page trees from their isolated local processes.
 - Main document only; no iframe contents, per-node hit testing or text geometry.
   Text fields expose readable text, but not caret/selection tracking or AT
   editing of page fields and sliders. Keyboard input remains available. Custom

@@ -17,8 +17,8 @@ a page and navigation cancel local gestures. A CEF content drag can leave and
 reenter its original viewport, but only that page can receive its drop. This
 is not OS drag export, cross-tab/page transfer, a tab-strip drag, or agent drag.
 Desktop/file drops do not create a CEF file payload; file drags stay denied.
-Paired and SSH browser workers use their existing forwarding paths, not this
-Wayland composition or pointer-capture path.
+Paired and SSH tabs forward input to an isolated local worker, not through
+this Wayland composition or pointer-capture path.
 
 ## Isolated check
 

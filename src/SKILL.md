@@ -109,7 +109,7 @@ when finished. Human input pauses automation. Ctrl+Shift+Escape revokes all
 attachments. See `hc --skill` for CLI targeting, snapshots, assertions and MCP.
 
 `browser.new {url?, place?: "tab" | "right" | "down", space?, pane?, profile?: "ephemeral" | "workspace"}` opens a
-browser pane in a local space, a paired Herdr Network space, or a registered SSH space with an opted-in Browser worker. `browser.navigate {url, pane?}` accepts
+browser pane in a local space, a paired Herdr Network space, or a registered SSH space with an opted-in TCP tunnel. `browser.navigate {url, pane?}` accepts
 an HTTP(S) address or search terms.
 Ctrl-clicked terminal HTTP(S) links default to a new browser tab in the source
 space, or split right if it has no browser. Explicit terminal link handlers run
@@ -209,11 +209,14 @@ opens a Herdr confirmation. `browser.clear_data {space?}` may be bound in Herdr,
 not scripted through `do` or `hc browser`. It closes persistent local pages and
 clears cookies/site storage/cache while keeping pane layout, tab order/selection
 and saved URLs. Agent grants do not carry over. It leaves ephemeral profiles,
-other workspaces, legacy Chrome data and all remote workers alone.
-In paired Herdr Network spaces, the remote core starts a sandboxed
-CEF worker per page. The app displays H.264 frames; networking and listener
-discovery run on that machine. Remote sessions have temporary profiles and
-no page clipboard or local fallback. SSH Browser uses the existing Core connection; no pairing or port forwarding is needed. Disabled/other-OS builds preserve panes
+other workspaces, legacy Chrome data and all routed tabs alone.
+All rendering and TLS validation run locally. In paired and SSH spaces, a
+separate isolated local CEF process per tab routes TCP and DNS through the
+workspace Core. The destination requires `HERDR_BROWSER_TUNNEL=1` and, for SSH,
+`HERDR_BROWSER_SSH=1`. Only enable this for clients trusted with access to the
+destination account's TCP services. Listener discovery runs there. No UDP,
+shared cookies, page clipboard or direct network fallback. SSH uses the existing
+Core connection; no pairing or port forwarding is needed. Disabled/other-OS builds preserve panes
 with an explanatory placeholder. Restored tab inspection/selection/reordering/closing
 remain available; new native pages and page navigation report unavailable.
 

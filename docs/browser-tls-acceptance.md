@@ -20,7 +20,6 @@ runtime and sandbox. Do not import certificates or change host trust.
    `Owned TLS fixture loaded` to appear, with a corresponding HTTP `GET`.
 4. Save the logs/screenshots, then destroy only the test ADM workspace.
 
-With a matching paired or opted-in SSH worker, a certificate error should name
-that destination; it must never retry locally or suggest trusting the viewer.
-The worker reply regression test covers destination attribution and old-worker
-reply compatibility without registering a machine or changing its trust.
+For paired and SSH routes, check that certificate errors name the destination
+and identify local TLS validation. The remote Core forwards TCP bytes, not
+trust settings. The tab must never retry over a direct connection.
