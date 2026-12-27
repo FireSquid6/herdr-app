@@ -24,6 +24,19 @@ export function appHome(): string;
  *  (exec and writeTextFile included), so guard process side effects. */
 export function checking(): boolean;
 
+/** The version of the browser surface protocol this app speaks, or 0 where it
+ *  cannot draw one. Ask for a surface only when it matches yours. */
+export function browserSurfaces(): number;
+/** A live page of the Herdr browser. `handle`, `pane` and `generation` come from
+ *  the browser's own pane connection and open nothing else. It draws the page and
+ *  takes its pointer, keys, text and accessibility without going through the mod.
+ *  Ctrl+L, Ctrl+R, F5, Alt+Left, Alt+Right, Ctrl+C and Ctrl+X still bubble.
+ *  Raise `keyboard` (a time in ms) to give the page the keyboard. Set `covered`
+ *  while something is drawn over it, so the page does not see the pointer. */
+export const BrowserSurface: {
+  "new"(id: string, props: { handle: string; pane: string; generation: number; keyboard?: number; covered?: boolean }): import("gpui-kit").NativeElement;
+};
+
 /** Reads UTF-8 text (up to 1 MiB), or null if absent. Runs off the UI thread.
  *  `on`: from that machine (a space's `machine`). */
 export function readTextFile(path: string, options?: { on?: string | null }): Promise<string | null>;

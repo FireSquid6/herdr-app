@@ -4,6 +4,7 @@
 mod alert;
 mod badge;
 mod bench;
+mod browser_surface;
 mod commands;
 mod control;
 mod core_bin;

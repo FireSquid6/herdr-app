@@ -146,6 +146,8 @@ import {
   setShared,
   nextCommand,
   watchFolder,
+  browserSurfaces,
+  BrowserSurface,
 } from "herdr";
 
 class ChildCard extends View {
@@ -470,6 +472,8 @@ export default class KitchenSink extends View {
     closeOverlay(overlayId);
     notify({ title: "Kitchen Sink", body: "Loaded", level: "info" });
     void herdrProps();
+    void browserSurfaces();
+    void BrowserSurface.new("surface", { handle: "0", pane: "p1", generation: 1 });
     setShared("ks-key", { ok: true });
     void shared("ks-key");
 

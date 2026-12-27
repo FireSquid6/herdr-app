@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use collections::FxHashMap;
 use gpui::{
-    AtlasTextureId, Bounds, DevicePixels, GpuSpecs, PaintedPath, PrimitiveBatch, ScaledPixels,
+    AtlasTextureId, Bounds, DevicePixels, GpuSpecs, PaintedPath, Point, PrimitiveBatch, ScaledPixels,
     Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
 };
 use log::warn;
@@ -100,6 +100,22 @@ struct SurfaceParams {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+struct PictureParams {
+    bounds: PodBounds,
+    content_mask: PodBounds,
+    opacity: f32,
+    pad: [f32; 3],
+}
+
+struct PictureTexture {
+    texture: wgpu::Texture,
+    size: Size<DevicePixels>,
+    params: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 struct GammaParams {
     gamma_ratios: [f32; 4],
     grayscale_enhanced_contrast: f32,
@@ -131,6 +147,7 @@ struct WgpuPipelines {
     poly_sprites: wgpu::RenderPipeline,
     #[allow(dead_code)]
     surfaces: wgpu::RenderPipeline,
+    pictures: wgpu::RenderPipeline,
     premultiplied_alpha: bool,
 }
 
@@ -174,6 +191,7 @@ struct WgpuBindGroupLayouts {
     path_tiles: wgpu::BindGroupLayout,
     texture: wgpu::BindGroupLayout,
     surfaces: wgpu::BindGroupLayout,
+    pictures: wgpu::BindGroupLayout,
 }
 
 /// Shared GPU context reference, used to coordinate device recovery across multiple windows.
@@ -199,9 +217,61 @@ struct WgpuResources {
     bind_group_layouts: WgpuBindGroupLayouts,
     atlas_sampler: wgpu::Sampler,
     atlas_texture_bind_groups: FxHashMap<AtlasTextureId, CachedTextureBindGroup>,
+    pictures: FxHashMap<u64, PictureTexture>,
     globals_buffer: wgpu::Buffer,
     globals_bind_group: wgpu::BindGroup,
     instance_data: InstanceData,
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+impl PictureTexture {
+    fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        size: Size<DevicePixels>,
+    ) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("live_picture"),
+            size: wgpu::Extent3d {
+                width: size.width.0 as u32,
+                height: size.height.0 as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("live_picture_params"),
+            size: std::mem::size_of::<PictureParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("live_picture_bind_group"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+            ],
+        });
+        Self {
+            texture,
+            size,
+            params,
+            bind_group,
+        }
+    }
 }
 
 struct CachedTextureBindGroup {
@@ -682,12 +752,41 @@ impl WgpuRendererCore {
             ],
         });
 
+        let pictures = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("pictures_layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(
+                            std::mem::size_of::<PictureParams>() as u64
+                        ),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
         WgpuBindGroupLayouts {
             globals,
             instances,
             path_tiles,
             texture,
             surfaces,
+            pictures,
         }
     }
 
@@ -984,6 +1083,19 @@ impl WgpuRendererCore {
             &layouts.surfaces,
             None,
             wgpu::PrimitiveTopology::TriangleStrip,
+            &[Some(color_target.clone())],
+            false,
+            &shader_module,
+        );
+
+        let pictures = create_pipeline(
+            "pictures",
+            "vs_picture",
+            "fs_picture",
+            &layouts.globals,
+            &layouts.pictures,
+            None,
+            wgpu::PrimitiveTopology::TriangleStrip,
             &[Some(color_target)],
             false,
             &shader_module,
@@ -999,6 +1111,7 @@ impl WgpuRendererCore {
             subpixel_sprites,
             poly_sprites,
             surfaces,
+            pictures,
             premultiplied_alpha,
         }
     }
@@ -1453,6 +1566,7 @@ impl WgpuRendererCore {
                 bind_group_layouts,
                 atlas_sampler,
                 atlas_texture_bind_groups: FxHashMap::default(),
+                pictures: FxHashMap::default(),
                 globals_buffer,
                 globals_bind_group,
                 instance_data,
@@ -1579,6 +1693,7 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&globals),
         );
         self.prepare_texture_bind_groups(scene);
+        self.prepare_pictures(scene);
         self.ensure_depth_texture(size);
         let depth_view = &self
             .depth_texture
@@ -1717,9 +1832,9 @@ impl WgpuRendererCore {
                             &mut pass,
                         )?;
                     }
-                    // Surfaces are macOS-only for video playback and are not
-                    // implemented by the WGPU renderer.
-                    PrimitiveBatch::Surfaces(_surfaces) => {}
+                    PrimitiveBatch::Surfaces(range) => {
+                        self.draw_pictures(&scene.surfaces[range], &mut pass)
+                    }
                     // Native views are only composited by the Metal renderer.
                     PrimitiveBatch::NativeViews(_) => {}
                 }
@@ -1875,6 +1990,119 @@ impl WgpuRendererCore {
                     bind_group,
                 },
             );
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    fn prepare_pictures(&mut self, _scene: &Scene) {}
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    fn draw_pictures(&self, _surfaces: &[gpui::PaintSurface], _pass: &mut wgpu::RenderPass<'_>) {}
+
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    fn prepare_pictures(&mut self, scene: &Scene) {
+        let limit = self.max_texture_size;
+        let resources = self.resources_mut();
+        resources
+            .pictures
+            .retain(|id, _| scene.surfaces.iter().any(|at| at.picture.id() == *id));
+        for surface in &scene.surfaces {
+            let id = surface.picture.id();
+            let WgpuResources {
+                device,
+                queue,
+                bind_group_layouts,
+                pictures,
+                ..
+            } = &mut *resources;
+            let kept = pictures.get(&id).map(|picture| picture.size);
+            surface.picture.upload(kept, &mut |pixels| {
+                let (Ok(width), Ok(height)) = (
+                    u32::try_from(pixels.size.width.0),
+                    u32::try_from(pixels.size.height.0),
+                ) else {
+                    return;
+                };
+                let whole = Bounds {
+                    origin: Point::default(),
+                    size: pixels.size,
+                };
+                let same_size = pictures.get(&id).is_some_and(|at| at.size == pixels.size);
+                let area = if same_size {
+                    pixels.damage.intersect(&whole)
+                } else {
+                    whole
+                };
+                let needed = u64::from(pixels.bytes_per_row) * u64::from(height);
+                if width == 0
+                    || height == 0
+                    || width > limit
+                    || height > limit
+                    || area.is_empty()
+                    || pixels.bytes_per_row / 4 < width
+                    || (pixels.bytes.len() as u64) < needed
+                {
+                    return;
+                }
+                if !same_size {
+                    pictures.insert(
+                        id,
+                        PictureTexture::new(device, &bind_group_layouts.pictures, pixels.size),
+                    );
+                }
+                let Some(picture) = pictures.get(&id) else {
+                    return;
+                };
+                let (x, y) = (area.origin.x.0 as u32, area.origin.y.0 as u32);
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &picture.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x, y, z: 0 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    pixels.bytes,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: u64::from(pixels.bytes_per_row) * u64::from(y) + u64::from(x) * 4,
+                        bytes_per_row: Some(pixels.bytes_per_row),
+                        rows_per_image: None,
+                    },
+                    wgpu::Extent3d {
+                        width: area.size.width.0 as u32,
+                        height: area.size.height.0 as u32,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            });
+            if let Some(picture) = pictures.get(&id) {
+                let bounds = Bounds {
+                    origin: surface.bounds.origin,
+                    size: picture.size.map(|side| ScaledPixels(side.0 as f32)),
+                };
+                queue.write_buffer(
+                    &picture.params,
+                    0,
+                    bytemuck::bytes_of(&PictureParams {
+                        bounds: bounds.into(),
+                        content_mask: surface.content_mask.bounds.intersect(&surface.bounds).into(),
+                        opacity: surface.opacity,
+                        pad: [0.0; 3],
+                    }),
+                );
+            }
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    fn draw_pictures(&self, surfaces: &[gpui::PaintSurface], pass: &mut wgpu::RenderPass<'_>) {
+        let resources = self.resources();
+        for surface in surfaces {
+            let Some(picture) = resources.pictures.get(&surface.picture.id()) else {
+                continue;
+            };
+            pass.set_pipeline(&resources.pipelines.pictures);
+            pass.set_bind_group(1, &picture.bind_group, &[]);
+            pass.draw(0..4, 0..1);
         }
     }
 

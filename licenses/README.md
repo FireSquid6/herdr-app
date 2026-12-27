@@ -9,6 +9,8 @@ cargo install --locked cargo-about --version 0.9.3
 just notices
 ```
 
+The browser helper `herdr-cef` is a separate program with its own `crates/herdr-cef/THIRD-PARTY-NOTICES`, written by the same command, covered by the same test and printed by `herdr-cef --notices`. CEF and Chromium's notices ship in the CEF runtime's `notices/` folder.
+
 `CARGO_ABOUT` can point to a separately installed cargo-about binary. Generation uses the locked graph and full upstream license texts. Review warnings and the diff, especially copyright notices. Don't add blanket license overrides to get a dependency through.
 
 `cargo test --locked --test notices` checks that the notices match Cargo.lock and the recorded inputs, and contain every inventoried license in full. New dependencies fail that check until the notices are regenerated. New bundled components also need an inventory entry and their exact upstream notices. The lockfile fingerprint covers each third-party package's name, version, source and checksum, including vendored path packages, but excludes workspace packages. The manifest fingerprint also excludes `[package].version`, so release version bumps don't invalidate notices. This is a freshness check, not a substitute for reviewing licenses.

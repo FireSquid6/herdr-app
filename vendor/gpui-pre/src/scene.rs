@@ -5,8 +5,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AtlasTextureId, AtlasTile, Background, Bounds, ContentMask, Corners, Edges, HitboxId, Hsla,
-    NativeViewId, Path, PathTiles, Pixels, Point, Radians, ScaledPixels, Size, TimedTransformation,
+    AtlasTextureId, AtlasTile, Background, Bounds, ContentMask, Corners, DevicePixels, Edges,
+    HitboxId, Hsla, NativeViewId, Path, PathTiles, Pixels, Point, Radians, ScaledPixels, Size, TimedTransformation,
     bounds_tree::BoundsTree,
 };
 use smallvec::SmallVec;
@@ -1213,6 +1213,35 @@ impl From<PolychromeSprite> for Primitive {
     }
 }
 
+/// Tightly described BGRA pixels handed to a renderer by a [`LivePicture`].
+#[derive(Clone, Copy, Debug)]
+pub struct LivePixels<'a> {
+    /// The size of the whole picture.
+    pub size: Size<DevicePixels>,
+    /// The distance between the starts of two rows in `bytes`.
+    pub bytes_per_row: u32,
+    /// The part that differs from what the renderer was given before.
+    pub damage: Bounds<DevicePixels>,
+    /// Every row of the picture, including those outside `damage`.
+    pub bytes: &'a [u8],
+}
+
+/// A picture whose pixels change between paints of the element showing it.
+///
+/// A renderer keeps one texture for each picture in the scene it is drawing, so
+/// showing new pixels needs [`Window::request_present`](crate::Window::request_present)
+/// and no layout or paint.
+pub trait LivePicture: std::fmt::Debug + Send + Sync + 'static {
+    /// Distinguishes this picture from every other one in the process.
+    fn id(&self) -> u64;
+
+    /// Passes the newest pixels to `write` if the renderer lacks them.
+    ///
+    /// `kept` is the size of the texture the renderer still holds, or `None`
+    /// when it needs the whole picture again.
+    fn upload(&self, kept: Option<Size<DevicePixels>>, write: &mut dyn FnMut(LivePixels<'_>));
+}
+
 #[derive(Clone, Debug)]
 #[allow(missing_docs)]
 pub struct PaintSurface {
@@ -1221,6 +1250,10 @@ pub struct PaintSurface {
     pub content_mask: ContentMask<ScaledPixels>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    pub picture: std::sync::Arc<dyn LivePicture>,
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    pub opacity: f32,
 }
 
 impl From<PaintSurface> for Primitive {

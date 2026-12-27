@@ -40,22 +40,30 @@ const version = Bun.spawnSync([tool, "--version"]);
 if (version.exitCode !== 0 || version.stdout.toString().trim() !== "cargo-about 0.9.3") {
   throw new Error("Install cargo-about 0.9.3 (see licenses/README.md)");
 }
-const generated = Bun.spawnSync([
-  tool, "generate", "--locked", "--fail", "scripts/notices.hbs",
-], { stdout: "pipe", stderr: "inherit" });
-if (generated.exitCode !== 0) throw new Error("cargo-about failed");
+function cargoNotices(...options: string[]): string {
+  const generated = Bun.spawnSync([
+    tool, "generate", "--locked", "--fail", ...options, "scripts/notices.hbs",
+  ], { stdout: "pipe", stderr: "inherit" });
+  if (generated.exitCode !== 0) throw new Error("cargo-about failed");
+  return generated.stdout.toString().replaceAll("\r\n", "\n");
+}
+
+async function fingerprints(paths: string[]): Promise<string> {
+  let lines = "";
+  for (const path of paths) {
+    // Normalize checkout line endings so the same check works on Windows.
+    const content = (await Bun.file(path).text()).replaceAll("\r\n", "\n");
+    const input = path === "Cargo.lock" ? lockInputs(content)
+      : path === "Cargo.toml" ? manifestInputs(content) : content;
+    const hash = createHash("sha256").update(input).digest("hex");
+    lines += `Input-SHA256: ${hash} ${path}\n`;
+  }
+  return lines;
+}
 
 let text = "Herdr third-party notices\n=========================\n"
   + "Regenerate with just notices. See licenses/README.md.\n\n";
-for (const path of inputs) {
-  // Normalize checkout line endings so the same check works on Windows.
-  const content = (await Bun.file(path).text()).replaceAll("\r\n", "\n");
-  const input = path === "Cargo.lock" ? lockInputs(content)
-    : path === "Cargo.toml" ? manifestInputs(content) : content;
-  const hash = createHash("sha256").update(input).digest("hex");
-  text += `Input-SHA256: ${hash} ${path}\n`;
-}
-text += "\n" + generated.stdout.toString().replaceAll("\r\n", "\n");
+text += await fingerprints(inputs) + "\n" + cargoNotices();
 for (const component of inventory.components) {
   text += `\n----------------------------------------------------------------------\n${component.name}\n${component.source}\n\n`;
   for (const path of component.files) {
@@ -64,3 +72,11 @@ for (const component of inventory.components) {
 }
 await Bun.write("THIRD-PARTY-NOTICES", text);
 console.log("Wrote THIRD-PARTY-NOTICES");
+
+const helper = "crates/herdr-cef";
+await Bun.write(`${helper}/THIRD-PARTY-NOTICES`, "Herdr CEF helper third-party notices\n====================================\n"
+  + "Regenerate with just notices. See licenses/README.md.\n"
+  + "CEF and Chromium's own notices are LICENSE.txt and CREDITS.html in the CEF runtime's notices folder.\n\n"
+  + await fingerprints(["Cargo.lock", "Cargo.toml", "crates/browser-surface/Cargo.toml", `${helper}/Cargo.toml`, "about.toml", "scripts/notices.hbs"])
+  + "\n" + cargoNotices("--manifest-path", `${helper}/Cargo.toml`));
+console.log(`Wrote ${helper}/THIRD-PARTY-NOTICES`);

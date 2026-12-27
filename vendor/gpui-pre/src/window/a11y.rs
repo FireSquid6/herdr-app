@@ -360,6 +360,44 @@ impl<'a> A11ySubtreeBuilder<'a> {
         pushed
     }
 
+    /// Append a synthetic child and build its descendants within that node.
+    ///
+    /// `build` does not run if a node with this id is already in the tree.
+    pub fn with_child(
+        &mut self,
+        id: NodeId,
+        node: accesskit::Node,
+        build: impl FnOnce(&mut A11ySubtreeBuilder<'_>),
+    ) {
+        if !self.nodes.push(id, node) {
+            return;
+        }
+        #[cfg(debug_assertions)]
+        self.nodes.record_node_info(
+            id,
+            debug::NodeDebugInfo {
+                synthetic: true,
+                view: self.creator.view,
+                element_id: self.creator.element_id.clone(),
+                source_location: self.creator.source_location,
+            },
+        );
+        let mut child = A11ySubtreeBuilder::new(id, self.nodes);
+        #[cfg(debug_assertions)]
+        {
+            child.creator = self.creator.clone();
+        }
+        build(&mut child);
+        self.nodes.pop();
+    }
+
+    /// Report this synthetic node as focused if a host ancestor has keyboard focus.
+    pub fn focus_if_ancestor_focused(&mut self) {
+        if self.nodes.focus_is_ancestor_of_current() {
+            self.nodes.set_active_descendant(self.parent_id);
+        }
+    }
+
     /// A mutable reference to the parent node.
     pub fn parent_node(&mut self) -> &mut accesskit::Node {
         self.nodes

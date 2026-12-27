@@ -137,7 +137,7 @@ fn third_party_notices_are_current_and_complete() {
             );
         }
     }
-    for path in inputs {
+    let fingerprint = |path: &str| {
         let content = read(path);
         let content = if path == "Cargo.lock" {
             lock_inputs(&content, &workspace_names)
@@ -146,12 +146,30 @@ fn third_party_notices_are_current_and_complete() {
         } else {
             content
         };
-        let hash = format!("{:x}", Sha256::digest(content.as_bytes()));
+        format!("Input-SHA256: {:x} {path}", Sha256::digest(content.as_bytes()))
+    };
+    let helper = read("crates/herdr-cef/THIRD-PARTY-NOTICES");
+    let helper_inputs = BTreeSet::from([
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/browser-surface/Cargo.toml",
+        "crates/herdr-cef/Cargo.toml",
+        "about.toml",
+        "scripts/notices.hbs",
+    ]);
+    for (notices, inputs) in [(&notices, inputs), (&helper, helper_inputs)] {
+        for path in inputs {
+            let expected = fingerprint(path);
+            assert!(
+                notices.lines().any(|line| line == expected),
+                "{path} changed; review licenses and run just notices"
+            );
+        }
+    }
+    for name in ["cef", "cef-dll-sys", "libc", "serde_json"] {
         assert!(
-            notices
-                .lines()
-                .any(|line| line == format!("Input-SHA256: {hash} {path}")),
-            "{path} changed; review licenses and run just notices"
+            helper.lines().any(|line| line.starts_with(&format!("  {name} "))),
+            "{name} missing from the helper's notices; run just notices"
         );
     }
     assert!(notices.contains("Cargo dependencies"));

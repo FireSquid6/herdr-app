@@ -1447,6 +1447,12 @@ All of it is in `herdr.d.ts`. In short:
   an attached view. Reading rows does not subscribe to terminal output.
   For composition navigation: `run("pane.focus", {terminal: nextAddress})`.
   Terminal copy/paste and implicit right-click routing follow the focused block.
+- Web pages: `BrowserSurface.new(id, { handle, pane, generation, keyboard, covered })`
+  draws a live page of the Herdr browser and takes its input. The first three props
+  come from the browser's pane connection (the `browser-pane` mod shows how); a stale
+  or made-up handle shows nothing. `browserSurfaces()` is the protocol version, or 0
+  where this app can't draw one, so check it before asking the browser for surfaces.
+  Set `covered` while your mod draws a dialog over the page.
 - Floating: `placement()` (null unless this copy floats).
 - Act: `run(command, args)`.
 - Overlays: `openOverlay({ mod, props, kind: "dialog" | "popup" | "window", width, height, at, frame })`

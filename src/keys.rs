@@ -305,6 +305,7 @@ pub fn install(bindings: Vec<KeyBinding>, cx: &mut App) {
     cx.clear_key_bindings();
     cx.bind_keys(kit);
     cx.bind_keys(bindings);
+    cx.bind_keys(["tab", "shift-tab"].map(|keys| KeyBinding::new(keys, NoAction, Some(crate::browser_surface::CONTEXT))));
     cx.bind_keys([
         KeyBinding::new(ESCAPE_HATCH, ShellAction::new("app.reset"), None),
         KeyBinding::new("escape", ShellAction::new("overlay.close"), Some("Overlay")),

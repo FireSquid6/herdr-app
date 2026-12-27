@@ -109,6 +109,13 @@ struct Run {
     continues: bool,
 }
 
+/// Expose text from an external renderer that cannot provide caret or glyph geometry.
+pub fn push_unpositioned_accessible_text(text: &str, builder: &mut gpui::A11ySubtreeBuilder<'_>) {
+    if let Some(runs) = A11yTextRuns::capture(text, None, 1.0, |_| None) {
+        runs.push(builder);
+    }
+}
+
 /// The field's text runs and its selection, as character positions in those runs.
 pub(crate) struct A11yTextRuns {
     runs: Vec<Run>,

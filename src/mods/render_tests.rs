@@ -190,7 +190,9 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
 
 fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
     let settings_frame = values.contains_key("unavailableLayoutOptions");
-    let mut module = HostModule::new("herdr");
+    let mut module = HostModule::new("herdr")
+        .function("browserSurfaces", |_| Ok(HostValue::Number(0.)))
+        .component("BrowserSurface", crate::browser_surface::component);
     for (name, value) in values {
         module = module.function(name, move |_| Ok(to_host(&value)));
     }

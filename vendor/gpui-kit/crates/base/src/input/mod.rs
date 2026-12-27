@@ -45,6 +45,7 @@ pub use token_presentation::{
 };
 #[path = "base/a11y_text.rs"]
 pub(crate) mod a11y_text;
+pub use a11y_text::push_unpositioned_accessible_text;
 #[path = "base/kind.rs"]
 mod kind;
 #[path = "editor/language.rs"]

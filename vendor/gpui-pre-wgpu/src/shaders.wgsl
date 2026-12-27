@@ -1505,3 +1505,34 @@ fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
 
     return ycbcr_to_RGB * y_cb_cr;
 }
+
+// --- live pictures --- //
+
+struct PictureParams {
+    bounds: Bounds,
+    content_mask: Bounds,
+    opacity: f32,
+    pad_0: f32,
+    pad_1: f32,
+    pad_2: f32,
+}
+
+@group(1) @binding(0) var<uniform> picture_locals: PictureParams;
+@group(1) @binding(1) var t_picture: texture_2d<f32>;
+
+@vertex
+fn vs_picture(@builtin(vertex_index) vertex_id: u32) -> SurfaceVarying {
+    let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
+
+    var out = SurfaceVarying();
+    let clipped = clip_to_mask(unit_vertex, picture_locals.bounds, picture_locals.content_mask);
+    out.position = to_device_position_impl(clipped.position);
+    out.texture_position = clipped.position - picture_locals.bounds.origin;
+    return out;
+}
+
+@fragment
+fn fs_picture(input: SurfaceVarying) -> @location(0) vec4<f32> {
+    let color = textureLoad(t_picture, vec2<i32>(floor(input.texture_position)), 0);
+    return blend_color(vec4<f32>(color.rgb, 1.0), picture_locals.opacity);
+}

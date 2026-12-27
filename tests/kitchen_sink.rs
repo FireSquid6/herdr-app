@@ -290,12 +290,13 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("settings", json!({ "dark": true, "zoom": 1.0 })),
         ("keys", json!([{ "section": "spaces", "keys": "ctrl-tab", "action": "space.next" }])),
         ("props", json!({ "overlay": "ks-overlay" })),
+        ("browserSurfaces", json!(0)),
         ("feedbackPasteImage", Value::Null),
         ("feedbackAttachImages", json!([])),
         ("feedbackClearImages", Value::Null),
     ];
 
-    let mut module = HostModule::new("herdr").declarations(declarations);
+    let mut module = HostModule::new("herdr").declarations(declarations).component("BrowserSurface", |_, _, _| gpui::IntoElement::into_any_element(gpui::div()));
 
     for (name, value) in sync_values {
         let state = state.clone();

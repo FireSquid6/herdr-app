@@ -5880,6 +5880,38 @@ impl Window {
         });
     }
 
+    /// Paints a picture that can change without this element being painted again.
+    ///
+    /// The picture is drawn at one texel per device pixel from the origin of
+    /// `bounds`, clipped to them. Each picture may be painted once in a frame.
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    pub fn paint_live_picture(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        picture: Arc<dyn crate::LivePicture>,
+    ) {
+        self.invalidator.debug_assert_paint();
+
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        let opacity = self.element_opacity();
+        self.next_frame.scene.insert_primitive(crate::PaintSurface {
+            order: 0,
+            bounds,
+            content_mask,
+            picture,
+            opacity,
+        });
+    }
+
+    /// Shows the last painted frame again, so that live pictures in it are
+    /// brought up to date without layout or paint.
+    pub fn request_present(&self) {
+        self.needs_present.set(true);
+        self.platform_window.schedule_frame();
+        self.invalidator.wake_platform();
+    }
+
     /// Removes an image from the sprite atlas.
     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
         for frame_index in 0..data.frame_count() {

@@ -1428,6 +1428,8 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             Ok(exec_future("hc".into(), strings(a.get(0)), None, None, EXEC_LIMIT))
         })
         .function("checking", |_| Ok(HostValue::Bool(checking())))
+        .function("browserSurfaces", |_| Ok(HostValue::Number(f64::from(crate::browser_surface::version()))))
+        .component("BrowserSurface", crate::browser_surface::component)
         .function("home", |_| Ok(home().to_string_lossy().into_owned().into()))
         .function("appHome", |_| Ok(app_dir().to_string_lossy().into_owned().into()))
         .function("fonts", |_| Ok(to_host(&json!(*FONTS.lock().unwrap()))))
